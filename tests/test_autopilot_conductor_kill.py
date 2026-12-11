@@ -16,6 +16,11 @@ worktree, the plan session and the run (the fake runner): each start writes the 
 as the supervisor does. A plan session that shows a prompt is a `Supervisor` object of this
 process with `FakeProc`. The watchdog pass starts the same entry again.
 
+Story 12: the class `EndKill` switches the end stages on for its own conductors (it removes
+`AUTOPILOT_END_STAGES`) and kills one in the CI wait of a story. The checks come from a fake `gh`,
+and `design merge` is a fake of STORY_ENTRY. The kills in the publish, the merge and the epic
+publish are the unit kills of test_autopilot_conductor_end (class `Kills`).
+
 Story 13: the class `ChangeKill` kills the conductor at each step of one change request of a
 running run. The story has a real `git worktree`. The decision model is a real session: a supervisor
 and the fake `claude` `FAKE_REVISER`, which revises the plan.
@@ -38,13 +43,14 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    changes, common, conductlaunch, conductor, conductrec, conductwatch, decide, flowcmd, flows,
-    gate, jobs, questions, sessions, supervisor, timing)
+    changes, common, conductend, conductlaunch, conductor, conductrec, conductwatch, decide,
+    flowcmd, flows, gate, jobs, questions, sessions, supervisor, timing)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_conductor_prompt import FakeProc, SID  # noqa: E402
 from test_autopilot_conductor_story import PLAN_REL, PLAN_TEXT, STORIES  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
+from test_autopilot_handoff import FAKE_CHECKS, run_check  # noqa: E402  (the fake gh)
 
 EPIC = 'docs/designs/20261210-digest.md'
 WAIT_S = 60
@@ -89,7 +95,8 @@ STORY_ENTRY = textwrap.dedent('''\
     import os, sys
     from pathlib import Path
     sys.path.insert(0, {scripts!r})
-    from autopilot_driver import cli, common, flows, plancmd, runcmd, sessions, steps, timing
+    from autopilot_driver import (
+        cli, common, epicmerge, flows, plancmd, runcmd, sessions, steps, timing)
 
 
     def session(kind, sid, name=None, **meta):
@@ -124,6 +131,13 @@ STORY_ENTRY = textwrap.dedent('''\
         return {{'session': name, 'step': sid}}
 
 
+    def merge_step(flow, sid, expect=None, expect_pr=None):  # only the end stages call it
+        with flows.edit_flow(flow) as info:
+            info['steps'][sid].update(state='done', merged_at=common.now(), cleaned=True)
+            flows.free_dependents(info['steps'], sid)
+        return {{'merged': True, 'state': 'done', 'ready': []}}
+
+
     def launch_reserved(sid, kind, target, cli_args, max_restarts, flow=None, extra=None,
                         prompt=None):
         if kind != 'run':  # a decision model: its supervisor and its fake CLI are real
@@ -135,6 +149,7 @@ STORY_ENTRY = textwrap.dedent('''\
 
     launch, sessions.launch_reserved = sessions.launch_reserved, launch_reserved
     steps.open_step, plancmd.start_plan, runcmd.start_run = open_step, start_plan, start_run
+    epicmerge.merge_step = merge_step
     sys.exit(cli.main())
     ''')
 
@@ -487,6 +502,100 @@ class StoryKill(StoryCase):
         self.passes()
         self.assertEqual((self.record()['state'], self.record()['step']), ('waiting', 'stories'))
         self.assertEqual(len(self.procs), 3)
+
+
+class EndKill(StoryCase):
+    """The end stages are on in the conductors of this class. The run of story A is published
+    already, so no conductor runs the real publish."""
+
+    PR = 'https://github.com/o/r/pull/11'
+    POLL_S = 0.3
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        python_tool(base / 'fake-bin' / 'gh', FAKE_CHECKS)
+        self.calls_file, self.answer_file = base / 'ci-calls.jsonl', base / 'ci-answer'
+        # a patch of `ciwait` does not reach a conductor process: its environment does
+        patcher = mock.patch.dict(os.environ, {
+            'AUTOPILOT_CI_POLL_S': str(self.POLL_S), 'AUTOPILOT_CI_NONE_S': '0',
+            'FAKE_CI_CALLS': str(self.calls_file), 'FAKE_CI_ANSWER': str(self.answer_file)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop(conductend.SWITCH)  # the patch of os.environ puts it back
+        self.checks(status='IN_PROGRESS')
+
+    def checks(self, conclusion='', status='COMPLETED'):
+        """What the fake `gh` prints from now on. The replace is atomic: a lookup of the live
+        conductor reads the old or the new answer, never a part."""
+        common.atomic_write(self.answer_file, json.dumps(
+            {'state': 'OPEN', 'statusCheckRollup': [run_check(conclusion, status)]}))
+
+    def lookups(self):
+        """The lookups so far: the fake `gh` appends one line for each."""
+        return len(self.calls_file.read_text().splitlines()) if self.calls_file.exists() else 0
+
+    def checked(self):
+        """The CI record of story A after a lookup, else None."""
+        ci = self.story('1')['ci'] or {}
+        return ci if ci.get('checks') else None
+
+    def notes(self, text):
+        entries = common.read_jsonl(common.flow_dir(self.flow) / 'decisions.jsonl')
+        return [e for e in entries if e.get('kind') == 'note' and e.get('text') == text]
+
+    def to_ci(self):
+        """A real conductor takes story A to its CI wait."""
+        conductlaunch.start(self.flow, 'flow-kind')
+        self.started()
+        self.wait_for(lambda: self.stories_at('plan', '1'), 'plan session of A')
+        self.end_plan('1')
+        [run] = self.wait_for(lambda: self.stories_at('run', '1'), 'run of A')
+        flows.record_step(self.flow, '1', pr=self.PR, published_sha='sha-1',
+                          published_session=run, published_status='done')
+        self.end(run)
+        return run
+
+    def test_a_kill_in_the_ci_wait_goes_on_with_the_same_wait(self):
+        run = self.to_ci()
+        self.wait_for(self.checked, 'first lookup')
+        # no conductor writes the record while the test holds its lock: the kill leaves no lock
+        # file of the dead process, and the record is the one that the next conductor finds
+        with common.file_lock(common.flow_dir(self.flow) / conductrec.LOCK):
+            before = self.checked()
+            self.kill()
+        self.assertEqual((self.story('1')['stage'], before['url']), ('ci', self.PR))
+        self.assertEqual((before['checks']['result'], before['checks']['errors']), (None, 0))
+        count = self.lookups()
+        self.assertGreaterEqual(count, 1)
+        self.restart()
+        # a lookup that the kill stopped can still write its line: so two lines more, not one
+        self.wait_for(lambda: self.lookups() >= count + 2, 'lookup after the restart')
+        after = self.wait_for(
+            lambda: self.checked()['checks']['polled'] > before['checks']['polled']
+            and self.checked(), 'record of a lookup after the restart')
+        self.assertEqual((after['t'], after['url'], after['checks']['result']),
+                         (before['t'], self.PR, None))
+        # the first lookup of the new conductor came when the next one of the old wait was due
+        self.assertGreaterEqual(after['checks']['polled'] - before['checks']['polled'],
+                                self.POLL_S)
+        self.assertEqual(self.story('1')['stage'], 'ci')
+        # the checks pass: the same wait ends, and the dependent story starts
+        self.checks('SUCCESS')
+        self.wait_for(lambda: self.story('1')['stage'] == 'ended', 'end of A')
+        self.wait_for(lambda: self.stories_at('plan', '2'), 'plan session of B')
+        story = self.story('1')
+        self.assertEqual((story['ci']['t'], story['ci']['checks']['result']),
+                         (before['t'], 'passed'))
+        self.assertEqual((self.sessions('run', '1'), story['run_session']), ([run], run))
+        for text, times in (('the conductor waits for the checks of story 1', 1),
+                            ('the conductor published story 1', 0),
+                            ('the conductor merged story 1', 1)):
+            with self.subTest(note=text):
+                self.assertEqual(len(self.notes(text)), times)
+        self.assertEqual(self.flow_questions(), [])
+        self.assertEqual(len(self.procs), 2)
+        self.assert_one_start('1', '2', '3')
 
 
 class StoryEndRule(StoryCase):

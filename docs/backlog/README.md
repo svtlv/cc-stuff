@@ -77,6 +77,10 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   30 decision starts for the flow run out after 4 to 6 story plans; then the timer stops the whole flow.
 - [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
   Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
+- [Let `design start` start an epic with no `gh` or `glab` when the driver runs it](20261210-autopilot-design-start-needs-gh.md) (P3).
+  The conductor can merge with no pull request, but `design start` refuses such a repository.
+- [Check the worktree of a requeued story for an open merge](20261210-autopilot-requeue-open-merge.md) (P3).
+  A stopped fix model can leave a merge open, and the new plan starts on top of it.
 - [Show the flow live in the orchestrator chat, for each host](20261210-autopilot-live-flow-view-in-chat.md) (P2).
   One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
 

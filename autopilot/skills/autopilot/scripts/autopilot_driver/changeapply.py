@@ -91,7 +91,7 @@ def target_of(flow_state, step_state, stage, session=Session()):
         return WAIT, None
     if step_state == 'queued' or stage == 'worktree':  # queued again: the old stage does not count
         return TEXT, None
-    if stage in ('ran', 'ended'):
+    if stage in ('ran', 'ci', 'merge', 'ended'):  # the end stages of Story 12 count as finished
         return REFUSED, 'run-finished'
     if stage is None or session.asked:
         return WAIT, None

@@ -56,6 +56,7 @@ class Target(unittest.TestCase):
 
     def test_a_run_that_ended_is_refused(self):
         self.check(REFUSED, ('active', 'running', 'ran'), ('active', 'running', 'ended'),
+                   ('active', 'running', 'ci'), ('active', 'running', 'merge'),  # Story 12
                    ('active', 'running', 'run', Session('done')), reason='run-finished')
 
     def test_a_story_that_did_not_start_gets_its_story_text(self):

@@ -499,8 +499,7 @@ class Part:
         epic, steps = self.info['epic'], self.data.steps
         if any(s.get('state') != 'done' for s in steps.values()):
             return ''
-        merged = max((s.get('merged_at') or 0 for s in steps.values()), default=0)
-        if epic.get('pr') and (epic.get('published_at') or 0) >= merged:
+        if flowdone.epic_published(self.info):
             return f"it is finished: every story is merged, the pull request is {epic['pr']}"
         return Step('report', 'every story is merged: open the final pull request',
                     f'AP design publish --flow {self.flow} --worker {self.worker}')

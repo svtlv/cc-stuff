@@ -125,8 +125,9 @@ def registering(newest, st):
 
 
 def stop_old(flow, sid, session, why=None):
-    """True when the old session of a story that is queued again no longer runs: it ended with
-    no runner, or it is stopped now (the newest of its resume chain). False when the stop failed,
+    """True when the old session of a story no longer runs: it ended with no runner, or it is
+    stopped now (the newest of its resume chain). why: the reason; default: the story is queued
+    again. False when the stop failed,
     or a supervisor may still register: the caller keeps the session id and tries again, since
     the launcher refuses a new plan session for the same story text while the old one is active.
     A missing or dead supervisor is no proof: its runner can live, or a late supervisor can start

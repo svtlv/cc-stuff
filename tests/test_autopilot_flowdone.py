@@ -20,7 +20,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    common, flowdone, flows, flowtext, flowwatch, hooks, qnudge, questions, recover,
+    common, conductrec, flowdone, flows, flowtext, flowwatch, hooks, qnudge, questions, recover,
     sessions, steps, wake, wakecmd, wakeplan, watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 import test_autopilot_flowcmd as flowcmds  # noqa: E402  (module imports: no test runs twice)
@@ -67,10 +67,60 @@ class Finished(unittest.TestCase):
                 self.assertTrue(flowdone.flow_finished(info))
                 self.assertFalse(flowdone.flow_finished(dict(info, reopened=1.0)))
 
+    def test_an_early_draft_before_the_last_merge_is_no_end(self):
+        early = dict(self.COMPLEX, epic={'pr': PR, 'published_at': 10.0},
+                     steps={'1': {'state': 'done', 'merged_at': 20.0}, '2': {'state': 'failed'}})
+        self.assertFalse(flowdone.flow_finished(early))
+        late = dict(early, epic={'pr': PR, 'published_at': 30.0})
+        self.assertTrue(flowdone.flow_finished(late))
+
+    def test_a_draft_that_waited_for_a_story_that_failed_is_the_end(self):
+        """The record of the real publish: `published_all` is False, and the story never merges."""
+        epic = {'pr': PR, 'published_at': 30.0, 'published_all': False, 'published_waiting': ['2']}
+        steps = {'1': {'state': 'done', 'merged_at': 20.0}, '2': {'state': 'failed'}}
+        self.assertTrue(flowdone.flow_finished(dict(self.COMPLEX, epic=epic, steps=steps)))
+        merged = dict(steps, **{'2': {'state': 'done', 'merged_at': 25.0}})
+        self.assertFalse(flowdone.flow_finished(dict(self.COMPLEX, epic=epic, steps=merged)))
+        old = dict(epic, published_waiting=None)
+        self.assertFalse(flowdone.flow_finished(dict(self.COMPLEX, epic=old, steps=steps)))
+
     def test_a_flow_with_work_left_is_not_finished(self):
         work = dict(self.COMPLEX, steps={'1': {'state': 'queued'}})
         for info in (work, dict(self.COMPLEX, epic={}), dict(self.SIMPLE, publish=None), {}):
             self.assertFalse(flowdone.flow_finished(info), info)
+
+
+class OpenConflict(FlowState):
+    """A merge conflict is work left while the flow has a conductor that did not end."""
+
+    def test_only_a_conductor_that_did_not_end_keeps_the_flow_open(self):
+        info = dict(Finished.COMPLEX, flow='f1', steps={
+            '1': {'state': 'done'}, '2': {'state': 'blocked', 'conflicts': ['a.py']}})
+        common.write_json(flows.flow_file('f1'), info)
+        self.assertTrue(flowdone.flow_finished(info))  # a chat flow: the old rule
+        for state, finished in (('running', False), ('waiting', False), ('done', True),
+                                ('stopped', True)):
+            with self.subTest(state=state):
+                conductrec.update('f1', state=state)
+                self.assertIs(flowdone.flow_finished(info), finished)
+        conductrec.update('f1', state='running')
+        by_hand = dict(info, steps={'1': {'state': 'blocked'}})
+        self.assertTrue(flowdone.flow_finished(by_hand))
+
+
+class EpicPublished(unittest.TestCase):
+    """epic_published: the pull request of the epic has the last merge."""
+
+    def test_only_a_publish_after_the_last_merge_counts(self):
+        steps_at = {'1': {'merged_at': 10.0}, '2': {'merged_at': 20.0}}
+        for epic, found, result in (
+                ({'pr': PR, 'published_at': 20.0}, steps_at, True),
+                ({'pr': PR, 'published_at': 15.0}, steps_at, False),  # a draft before story 2
+                ({'pr': PR}, steps_at, False), ({'published_at': 30.0}, steps_at, False),
+                ({'pr': PR}, {'1': {}}, True),  # an older flow with no time of a merge
+                ({'pr': PR}, None, True), (None, steps_at, False)):
+            with self.subTest(epic=epic, steps=found):
+                self.assertIs(flowdone.epic_published({'epic': epic, 'steps': found}), result)
 
 
 class DesignPublish(EpicRepo):

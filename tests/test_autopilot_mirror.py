@@ -27,6 +27,19 @@ from autopilot_driver import (  # noqa: E402
     steps, supervisor, watch, worktree)
 
 
+def rename_folder(folder, target):
+    """os.rename of a folder that a running driver reads: Windows refuses it while the driver has
+    a file in it open, so try again for a short time."""
+    end = time.monotonic() + 5
+    while True:
+        try:
+            return os.rename(folder, target)
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() > end:
+                raise
+            time.sleep(0.01)
+
+
 class MirrorRepo(FlowRepo):
     """FlowRepo with the mirror on: the fence is the temporary folder of the test, and the
     in-process calls work from the temporary repository."""
@@ -389,7 +402,7 @@ class Restore(MirrorRepo):
         time.sleep(0.5)
         self.assertIn(self.fence, self.state.resolve().parents)  # the test's own folder
         trash = self.fence / 'trash'
-        os.rename(self.state, trash)
+        rename_folder(self.state, trash)
         shutil.rmtree(trash)
         if then:
             then()
@@ -625,7 +638,7 @@ class LiveLoss(unittest.TestCase):
         """Move the folder away in one step, then delete it: the supervisor writes meanwhile."""
         self.assertIn(self.fence, folder.resolve().parents)  # the test's own folder
         trash = self.fence / f'trash-{folder.name}'
-        os.rename(folder, trash)
+        rename_folder(folder, trash)
         shutil.rmtree(trash)
 
     def finish(self, sid):

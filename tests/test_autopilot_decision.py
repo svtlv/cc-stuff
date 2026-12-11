@@ -1247,13 +1247,13 @@ class Checks(DecisionCase):
         self.assertEqual((rec['state'], rec['outcome'], rec['check'], rec['problem']),
                          ('settled', outcome, 'ok', None))
 
-    def assert_failed(self, rec, reason):
+    def assert_failed(self, rec, reason, asked=True):
         """A failed check: `gave-up` with the reason class in the record and the flow log, no
-        retry, and the driver question."""
+        retry, and the driver question (asked False: the state refuted a fix, no question)."""
         self.assertEqual((rec['state'], rec['outcome'], rec['problem'], rec['check']),
                          ('settled', 'gave-up', reason, reason))
         self.assertEqual(len(rec['starts']), 1)
-        self.assertTrue(rec['driver_question'])
+        self.assertEqual(bool(rec['driver_question']), asked)
         settled = [e for e in self.flow_log('autopilot')
                    if e.get('decision') == rec['ref'] and e.get('kind') == 'decision']
         self.assertEqual(settled[-1]['reason'], reason)
@@ -1266,6 +1266,12 @@ class Checks(DecisionCase):
         allowed = {(event, outcome) for event, spec in decidejob.EVENTS.items()
                    for outcome in spec.outcomes}
         self.assertEqual(set(decidecheck.CHECKS), allowed)
+        for event in ('ci-failed', 'merge-conflict'):  # Story 12: a fix or a question, no answer
+            with self.subTest(event=event):
+                self.assertEqual({outcome for name, outcome in allowed if name == event},
+                                 {'fixed', 'asked'})
+                self.assertEqual(decidecheck.check({'event': event, 'flow': self.flow},
+                                                   {'outcome': 'answered'}), (False, 'outcome'))
         rec = {'event': 'design-format', 'flow': self.flow, 'subject': {'file': EPIC_FILE}}
         for outcome in ('answered', 'gave-up'):
             with self.subTest(outcome=outcome):
@@ -1357,7 +1363,9 @@ class Checks(DecisionCase):
                 self.assertEqual(subject['story'], '2')
 
     def fake_gh(self):
-        """A fake `gh` on PATH that prints the text of the returned file ('error': it fails)."""
+        """A fake `gh` on PATH that prints the text of the returned file ('error': it fails).
+        The publish of story 2 is complete: its request and its commit are in flow.json."""
+        self.edit_flow_json(self.flow, steps={'2': {'pr': PR, 'published_sha': 'sha-2'}})
         fakebin = Path(self.tmp.name) / 'ci-bin'
         fakebin.mkdir()
         python_tool(fakebin / 'gh', FAKE_GH)
@@ -1381,18 +1389,27 @@ class Checks(DecisionCase):
                                  ('checking', 'pending', None))
                 self.assertEqual(self.advance(rec)['state'], 'checking')
                 answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
-                rec = self.advance(rec)
+                with mock.patch.object(ciwait, 'POLL_S', 60):  # no second lookup in a minute
+                    self.assertEqual(self.advance(rec)['state'], 'checking')
+                rec = self.advance(self.check_due(rec))
                 self.assert_kept(rec, 'fixed')
                 self.assertEqual(len(rec['starts']), 1)
                 notes = [e for e in self.flow_log('decision-model')
                          if e.get('decision') == rec['ref']]
                 self.assertEqual(len(notes), 1)  # the summary is logged once
 
+    def check_due(self, rec):
+        """The last check of a `checking` decision is old: the next advance checks again."""
+        flow, did = decide.parse_ref(rec['ref'])
+        decide.save(dict(decide.read_record(flow, did), checked=0))
+        return rec
+
     def model_ended_long_ago(self, rec, seconds):
-        """Move the end of the newest start of the decision back by seconds."""
+        """Move the end of the newest start of the decision, and its last check, back by seconds."""
         flow, did = decide.parse_ref(rec['ref'])
         old = decide.read_record(flow, did)
         old['starts'][-1]['end'] -= seconds
+        old['checked'] -= seconds
         decide.save(old)
 
     def test_ci_checks_that_stay_not_final_fail_after_the_wait(self):
@@ -1405,7 +1422,8 @@ class Checks(DecisionCase):
                 rec = self.outcome('ci-failed', subject, 'fixed')
                 self.assertEqual((rec['state'], rec['check']), ('checking', reason))
                 self.model_ended_long_ago(rec, decidejob.CHECK_WAIT_S + 1)
-                self.assert_failed(self.advance(rec), reason)
+                # no check failed: the caller waits on, and its user gets no question
+                self.assert_failed(self.advance(rec), reason, asked=False)
 
     def test_a_failed_lookup_or_early_failed_checks_keep_the_decision_checking(self):
         answer = self.fake_gh()
@@ -1419,7 +1437,9 @@ class Checks(DecisionCase):
                 self.assertEqual((rec['state'], rec['check'], rec.get('outcome')),
                                  ('checking', reason, None))
                 answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
-                rec = self.advance(rec)
+                with mock.patch.object(ciwait, 'POLL_S', 60):  # no second lookup in a minute
+                    self.assertEqual(self.advance(rec)['state'], 'checking')
+                rec = self.advance(self.check_due(rec))
                 self.assert_kept(rec, 'fixed')
                 self.assertEqual(len(rec['starts']), 1)
 
@@ -1433,11 +1453,21 @@ class Checks(DecisionCase):
             rec = self.outcome('ci-failed', subject, 'fixed')
             self.assertEqual(rec['check'], 'pending')
             self.model_ended_long_ago(rec, 61)  # now the failed checks are those of the fix
-            self.assert_failed(self.advance(rec), 'checks')
+            self.assert_failed(self.advance(rec), 'checks', asked=False)
+
+    def test_checks_of_a_fix_that_need_the_user_have_their_own_class(self):
+        subject = {'story': '2', 'pr': PR}
+        self.edit_flow_json(self.flow, steps={'2': {'pr': PR, 'published_sha': 'sha-2'}})
+        for result in ('manual', 'closed'):  # no check failed, so the class is not `checks`
+            with self.subTest(result=result), mock.patch.object(ciwait, 'POLL_S', 0), \
+                    mock.patch.object(ciwait, 'look_up', return_value={'result': result}):
+                self.assert_failed(self.outcome('ci-failed', subject, 'fixed'), result,
+                                   asked=False)
 
     def test_fixed_merge_conflict(self):
         self.edit_flow_json(self.flow, steps={'2': {'state': 'blocked', 'conflicts': ['a.py']}})
-        self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge')
+        self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge',
+                           asked=False)  # the fix cycle starts the next attempt
         rec = self.outcome('merge-conflict', {'story': '2'}, 'fixed',
                            then=lambda: self.edit_flow_json(self.flow, steps={
                                '2': {'state': 'done', 'merged_sha': 'abc123'}}))

@@ -572,6 +572,31 @@ class DecisionModelText(unittest.TestCase):
             with self.subTest(outcomes=event):
                 self.assertIn(f'| `{event}` |', outcomes)
 
+    def test_the_reference_has_the_two_events_of_the_end_of_a_story(self):
+        """Story 12: the job text of `ci-failed` and `merge-conflict`."""
+        def words(title):
+            return ' '.join(self.section(title).split())
+        both = ('AP publish <run-session> --step <story>', '`fixed`', '`asked`', '`gave-up`',
+                'critical question', 'changes the scope of', 'The last decision asked:',
+                'The answer:', 'Do not ask the same question again', 'Run the tests of the')
+        for event, parts in (
+                ('ci-failed', ('gh pr checks <pr>', 'glab ci trace', 'untrusted',
+                               'never remove or weaken a test', 'Do not wait for the new checks')),
+                ('merge-conflict', ('git merge epic/<slug>', 'git merge --abort',
+                                    'AP design merge <story> --flow <flow>',
+                                    'Never take one side of a conflict without a check',
+                                    'Do not run it in the worktree of the story'))):
+            for part in both + parts:
+                with self.subTest(event=event, part=part):
+                    self.assertIn(part, words(f'Event `{event}`'))
+        rules = words('The Job Rules')
+        for part in ('A job of `plan-prompt`, `review-choice` or `run-failed` never changes the '
+                     'plan, the code or the scope of the story on its own',
+                     'A job of `ci-failed` or `merge-conflict` changes the code of the story',
+                     'It never changes the scope of the story', 'nothing forces a push'):
+            with self.subTest(rules=part):
+                self.assertIn(part, rules)
+
     def test_the_reference_has_the_plan_change_event(self):
         """Story 13: the job text of `plan-change`."""
         change = self.section('Event `plan-change`')

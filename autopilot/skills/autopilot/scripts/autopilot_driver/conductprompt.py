@@ -87,6 +87,7 @@ PLAN = Kind('plan', 'plan-prompt', 'review-choice', 'Accept the plan draft?', 'd
             'written file', 'plan decision stopped')
 SENDER = decide.DRIVER          # the sender of the draft question: the conductor is the driver
 STOP, RETRY = decide.OPTIONS    # the answers of the driver question of a decision that gave up
+STOPS = ('stop the story', 'stop the flow')  # the answers to a model question that stop the flow
 DEFAULT = 'default'             # the handled value of a prompt that took the Story 3 default
 RULE = 'rule'                   # the handled value of a prompt that a rule of the user answered
 STOP_REASON = DESIGN.stop_reason

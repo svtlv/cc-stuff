@@ -5,6 +5,7 @@ import ast
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -1514,6 +1515,8 @@ class RunnerSurvives(unittest.TestCase):
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
                                            lambda sup: self.stopped.append(('kill_child',))),
+                # the fence turns the wake off; here it runs, with no real notice or command
+                unittest.mock.patch.dict(os.environ, {'AUTOPILOT_WAKE': 'type'}),
                 unittest.mock.patch.object(wake, 'notify'),
                 unittest.mock.patch.object(supervisor.attention, 'WAKE_AFTER_S', 0),
                 unittest.mock.patch.object(common, 'run_quiet', return_value=(0, ''))):
@@ -2462,10 +2465,14 @@ class ProbeBeat(ProbeBase):
         self.assertEqual(seen[0], os.getpid())
 
     def test_the_beat_keeps_beating_until_its_lifetime_ends(self):
-        probe.cmd_probe_beat(self.args())
+        # each read of the clock takes 0.01 s: a slow first write cannot use up the lifetime
+        clock = itertools.count(1000)
+        with unittest.mock.patch.object(common, 'now', lambda: next(clock) / 100):
+            probe.cmd_probe_beat(self.args())
         beat = common.read_json(self.folder / 'beat.json')
         state = common.read_json(self.folder / 'state.json')
         self.assertEqual(beat['pid'], os.getpid())
+        self.assertGreater(beat['time'], state['started'])
         self.assertEqual(state['status'], 'ended')
         self.assertGreaterEqual(state['ended'], state['started'] + 0.1)
 

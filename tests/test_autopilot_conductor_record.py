@@ -19,7 +19,8 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import common, conductrec, flows, mirror, timing  # noqa: E402
+from autopilot_driver import (  # noqa: E402
+    common, conductrec, flowdone, flows, mirror, recover, timing)
 
 FLOW = 'flow-20261210-040000-abcd'
 
@@ -274,6 +275,30 @@ class Pending(TempCase):
         self.assertIsNone(conductrec.pending(FLOW, False))
         self.assertFalse(conductrec.restart_due(FLOW, False))
 
+    def test_a_done_record_stays_done_when_a_failed_story_is_queued_again(self):
+        """No conductor starts again for it. An active flow gives the story to the chat worker
+        path (`flow recover`), and a finished one (`flow done` by hand) stays finished."""
+        for state, items in (('active', [('new-worker', '2', 'plan')]), ('done', [])):
+            with self.subTest(flow=state), \
+                    mock.patch.object(timing, 'driver_steps', return_value=True):
+                self.make_flow(epic={'branch': 'epic/x', 'worktree': str(self.repo)}, steps={
+                    '1': {'state': 'done'}, '2': {'state': 'failed', 'depends_on': ['1']}})
+                self.record('waiting')
+                self.assertTrue(conductrec.owns(FLOW, False))
+                conductrec.update(FLOW, state='done', step='done')  # the end rule: each ended
+                with flows.edit_flow(FLOW) as info:
+                    info['state'] = state
+                flows.set_step(FLOW, '2', 'queued', reason='by hand')
+                info = flows.load_flow(FLOW)
+                finished = flowdone.flow_finished(info)
+                self.assertEqual((info['state'], info['steps']['2']['state'], finished),
+                                 (state, 'queued', state == 'done'))
+                self.assertIsNone(conductrec.pending(FLOW, finished))
+                self.assertIs(conductrec.owns(FLOW, finished), False)
+                self.assertFalse(conductrec.restart_due(FLOW, finished))
+                self.assertEqual([(i['action'], i['step'], i['stage'])
+                                  for i in recover.plan(FLOW)['items']], items)
+
     def test_a_live_holder_of_the_process_lock_is_not_due(self):
         self.record('running')  # a new process that did not write its pid yet
         self.assertFalse(conductrec.locked(FLOW))
@@ -318,8 +343,19 @@ class StoryRecord(TempCase):
         story = conductrec.story(None, 'A')
         story['failed']['s1'] = {'refs': ['d1'], 'answered': False}
         story['superseded'].append('s0')  # a copy: the defaults stay empty
-        self.assertEqual((conductrec.STORY_DEFAULTS['failed'],
-                          conductrec.STORY_DEFAULTS['superseded']), ({}, []))
+        story['fix']['ci-failed'] = {'refs': ['d1']}
+        self.assertEqual([conductrec.STORY_DEFAULTS[k] for k in ('failed', 'superseded', 'fix')],
+                         [{}, [], {}])
+
+    def test_the_fields_of_the_end_stages_have_defaults_in_an_older_record(self):
+        rec = conductrec.update(FLOW, stories={'A': {'stage': 'ran', 'run_session': 'r1'}})
+        story = conductrec.story(rec, 'A')
+        self.assertEqual((story['stage'], story['ci'], story['fix']), ('ran', None, {}))
+        self.assertIsNone(rec['epic'])
+        data = common.read_json(conductrec.path(FLOW))
+        del data['epic']
+        common.write_json(conductrec.path(FLOW), data)
+        self.assertIsNone(conductrec.read(FLOW)['epic'])
 
     def test_update_story_keeps_each_field_and_the_other_stories(self):
         conductrec.update(FLOW, step='stories', design_session='d1')
@@ -371,6 +407,9 @@ class StoryRecord(TempCase):
         self.assertEqual(conductrec.read(FLOW)['restarts'], 1)
         before = conductrec.progress_mark(conductrec.read(FLOW))
         conductrec.update_story(FLOW, 'A', stage='ran')
+        self.assertNotEqual(conductrec.progress_mark(conductrec.read(FLOW)), before)
+        before = conductrec.progress_mark(conductrec.read(FLOW))
+        conductrec.update(FLOW, epic={'pr': None, 'ask': {'qid': 'q-1', 'why': 'epic-publish'}})
         self.assertNotEqual(conductrec.progress_mark(conductrec.read(FLOW)), before)
 
 

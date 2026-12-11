@@ -24,7 +24,8 @@ from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     account, backlog, changes, cleanup, cli, common, control, designstart, epicmerge, flowcmd,
-    flows, plancmd, publish, remotes, questions, runcmd, sessions, steps, worktree)
+    flowdone, flows, netwait, plancmd, publish, remotes, questions, runcmd, sessions, steps,
+    worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -1741,6 +1742,50 @@ class PublishStory(EpicRepo):
                 with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
                     epicmerge.merge_step(flow, '1')
 
+    def no_gh(self):
+        """The environment of a driver that finds no gh."""
+        return dict(self.env, PATH=autopilot_fence.path_without('gh', self.env['PATH']))
+
+    def driver_steps_on(self):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
+
+    def test_a_publish_with_no_gh_merges_only_when_the_driver_runs_the_steps(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        out = self.publish(name, wt, env=self.no_gh())
+        self.assertEqual((out['pushed'], out['pr']), (True, None))
+        self.assertIn('install and log in to gh', out['skipped'])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step.get('pr'), step['pr_skipped'], step['published_session'],
+                          step['published_status'], step['published_sha']),
+                         (None, publish.NO_TOOL, name, 'done', git(wt, 'rev-parse', 'HEAD')))
+        with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):  # the key is off
+            epicmerge.merge_step(flow, '1')
+        self.driver_steps_on()
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+        self.assertEqual(self.merges(flow), ['Merge story 1: Crawler catalog'])
+
+    def test_a_later_publish_ends_the_merge_with_no_request(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        self.driver_steps_on()
+        for n, extra in enumerate(({'FAKE_PR_BASE': self.branch},  # it stops after the push
+                                   {'FAKE_GH_CREATE_FAILS': '1'})):  # gh refuses the request
+            with self.subTest(extra=extra):
+                self.publish(name, wt, env=self.no_gh())
+                self.assertIn('pr_skipped', self.flow_json(flow)['steps']['1'])
+                sha = self.work(wt, {f'more{n}.txt': 'm\n'})
+                self.publish(name, wt, ok=False, env=dict(self.env, **extra))
+                step = self.flow_json(flow)['steps']['1']
+                self.assertEqual((step.get('pr'), step.get('pr_skipped'), step['published_sha']),
+                                 (None, None, sha))
+                with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
+                    epicmerge.merge_step(flow, '1')
+        self.publish(name, wt, env=self.no_gh())
+        self.publish(name, wt)  # gh is there now
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((bool(step.get('pr')), step.get('pr_skipped')), (True, None))
+
 
 class Merge(EpicRepo):
 
@@ -1931,6 +1976,39 @@ class Merge(EpicRepo):
         self.assertEqual(self.states(flow), {'1': 'done', '2': 'done', '3': 'done'})
 
 
+    def test_the_merge_of_a_story_never_finishes_another_journal_for_a_newer_commit(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        self.story(flow, '2', {'b.txt': 'b\n'})
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                epicmerge.merge_step(flow, '1')
+        info = self.flow_json(flow)  # a publish of story 1 after its checks: no check saw it
+        info['steps']['1']['published_sha'] = 'f' * 40
+        self.edit_flow_json(flow, steps=info['steps'])
+        tip = self.remote_sha(EPIC)
+        out = epicmerge.merge_step(flow, '2')
+        [other] = out['settled']
+        self.assertEqual(other['step'], '1')
+        self.assertIn('checks belong to', other['error'])
+        self.assertEqual(self.states(flow)['1'], 'merging')
+        self.assertEqual(len(self.merges(flow)), 1)  # the merge of story 2 only
+        self.assertNotEqual(self.remote_sha(EPIC), tip)
+
+    def test_a_merge_refuses_a_request_that_the_checks_did_not_read(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        step = self.flow_json(flow)['steps']['1']
+        before, tip = self.states(flow)['1'], self.remote_sha(EPIC)
+        other = 'https://github.com/o/r/pull/99'
+        self.assertNotEqual(step.get('pr'), other)
+        with self.assertRaises(epicmerge.CommitChanged):  # the commit is the same: the request not
+            epicmerge.merge_step(flow, '1', step['published_sha'], other)
+        self.assertEqual((self.states(flow)['1'], self.remote_sha(EPIC), self.merges(flow)),
+                         (before, tip, []))
+        out = epicmerge.merge_step(flow, '1', step['published_sha'], step.get('pr'))
+        self.assertEqual(out['state'], 'done')
+
     def test_a_merge_retry_needs_the_pr_that_a_later_publish_lost(self):
         flow, _ = self.start()
         _, name = self.story(flow, '1', {'a.txt': 'a\n'})
@@ -2050,6 +2128,94 @@ class Merge(EpicRepo):
         self.assertEqual((git(wt, 'rev-parse', 'HEAD'), self.states(flow)['1']), (tip, 'running'))
         git(wt, 'switch', '-q', EPIC)
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+
+
+class MergedOnTheHost(EpicRepo):
+    """The user merged or pushed into the integration branch on the remote: with the steps of the
+    driver (`driver_steps`), `design merge` takes these commits before its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver_steps('on')
+        self.flow, _ = self.start()
+        self.clone = Path(self.tmp.name) / 'clone'
+
+    def driver_steps(self, value):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text(f'driver_steps = {value}\n',
+                                                      encoding='utf-8')
+
+    def on_host(self, *commands):
+        """Git commands on the integration branch in another clone, then its push; its commit."""
+        git(self.tmp.name, 'clone', '-q', '-b', EPIC, str(self.remote), str(self.clone))
+        for argv in commands:
+            git(self.clone, *argv)
+        git(self.clone, 'push', '-q', 'origin', EPIC)
+        return git(self.clone, 'rev-parse', 'HEAD')
+
+    def branch_of(self, sid):
+        return 'origin/' + self.flow_json(self.flow)['steps'][sid]['branch']
+
+    def in_sync(self):
+        """The integration branch is the same here and on the remote; its first-parent line."""
+        wt = self.epic_wt(self.flow)
+        self.assertEqual(self.remote_sha(EPIC), git(wt, 'rev-parse', EPIC))
+        return git(wt, 'log', '--first-parent', '--format=%s', EPIC).splitlines()
+
+    def test_a_request_that_was_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.story(self.flow, '2', {'b.txt': 'b\n'})
+        self.on_host(('merge', '-q', '--no-ff', '-m', 'Merge pull request #11',
+                      self.branch_of('1')))
+        out = epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((out['state'], out['cleanup']['done']), ('done', True))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 1 done',
+                                              'Merge pull request #11'])
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['state'], 'done')  # the later ones
+        self.in_sync()
+
+    def test_a_request_that_was_squashed_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.on_host(('merge', '-q', '--squash', self.branch_of('1')),
+                     ('commit', '-qm', 'Crawler catalog (#11)'))
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.assertIn('Crawler catalog (#11)', self.in_sync())
+
+    def test_a_conflict_that_was_resolved_and_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'one\n'})
+        self.story(self.flow, '2', {'a.txt': 'two\n'})
+        epicmerge.merge_step(self.flow, '1')
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['conflicts'], ['a.txt'])
+        with self.assertRaisesRegex(flows.FlowError, 'still has the commit that conflicted'):
+            epicmerge.merge_step(self.flow, '2')  # the remote has no merge yet
+        self.on_host(('merge', '-q', '--no-ff', '-X', 'ours', '-m', 'Merge pull request #12',
+                      self.branch_of('2')))
+        out = epicmerge.merge_step(self.flow, '2')
+        self.assertEqual((out['merged'], out['state'], out['cleanup']['done']),
+                         (True, 'done', True))
+        step = self.flow_json(self.flow)['steps']['2']
+        self.assertFalse({'conflicts', 'conflict_sha'} & set(step))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 2 done',
+                                              'Merge pull request #12'])
+
+    def test_a_branch_that_cannot_fast_forward_merges_nothing(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        tip = self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        wt = self.epic_wt(self.flow)
+        head = self.work(wt, {'own.txt': 'own\n'})
+        with self.assertRaisesRegex(flows.FlowError, f'{tip[:12]} of {EPIC}.*cannot fast-forward'):
+            epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((git(wt, 'rev-parse', 'HEAD'),
+                          self.flow_json(self.flow)['steps']['1']['state']), (head, 'running'))
+        git(wt, 'merge', '-q', '--no-edit', tip)  # by hand, as the error says
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.in_sync()
+
+    def test_with_the_key_off_nothing_changes(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.driver_steps('off')
+        self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        with self.assertRaisesRegex(flows.FlowError, 'never forced'):
+            epicmerge.merge_step(self.flow, '1')
 
 
 class MergeRecovery(EpicRepo):
@@ -2653,6 +2819,27 @@ class FinalPullRequest(EpicRepo):
         self.assertEqual((again['pr']['created'], again['pr']['url']),
                          (False, 'https://github.com/o/r/pull/7'))
 
+    def test_a_story_that_merges_before_the_save_leaves_the_draft_unpublished(self):
+        flow, _ = self.start()
+        real = steps.open_pr
+
+        def merged_meanwhile(*args, **kwargs):  # the last merge comes after git_lock is released
+            out = real(*args, **kwargs)
+            self.set_done(flow, '1', '2', '3')
+            return out
+
+        with unittest.mock.patch.object(steps, 'open_pr', merged_meanwhile):
+            out = steps.publish_epic(flow)
+        info = self.flow_json(flow)
+        self.assertEqual((out['draft'], out['flow_done'], info['state']), (True, False, 'active'))
+        self.assertIs(info['epic']['published_all'], False)
+        self.assertEqual(info['epic']['published_waiting'], ['1', '2', '3'])
+        self.assertFalse(flowdone.epic_published(info))
+        out = steps.publish_epic(flow)  # the next publish has every story: the request is ready
+        info = self.flow_json(flow)
+        self.assertEqual((info['epic']['published_all'], out['flow_done']), (True, True))
+        self.assertTrue(flowdone.epic_published(info))
+
     def test_a_reused_draft_becomes_ready_when_every_story_is_done(self):
         flow, _ = self.start()
         draft = {'FAKE_PR_BASE': self.branch, 'FAKE_PR_DRAFT': '1'}
@@ -3014,6 +3201,27 @@ class RepositoryUrls(unittest.TestCase):
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
             self.assertEqual(remotes.repo_url('https://[2001:db8::1]:8443/o/r'),
                              'https://[2001:db8::1]:8443/o/r')
+
+    def test_the_address_of_a_network_check_is_the_one_that_git_connects_to(self):
+        config = 'user git\nhostname lab.corp\nport 2200'
+        with unittest.mock.patch.object(common, 'run_quiet') as run, \
+                unittest.mock.patch.dict(os.environ, {'GIT_SSH_COMMAND': '', 'GIT_SSH': ''}):
+            for ssh, url, address in (
+                    ((1, ''), 'http://u:secret@lab.corp/g/r.git', 'http://lab.corp'),
+                    ((1, ''), 'https://lab.corp:8443/g/r.git', 'https://lab.corp:8443'),
+                    ((1, ''), 'ssh://git@lab.corp:2222/g/r.git', 'ssh://lab.corp:2222'),
+                    ((1, ''), 'git@lab.corp:g/r.git', 'ssh://lab.corp:22'),
+                    ((1, ''), 'git@[2001:db8::1]:g/r.git', 'ssh://[2001:db8::1]:22'),
+                    ((0, config), 'git@work:g/r.git', 'ssh://lab.corp:2200'),
+                    ((0, 'hostname ssh.github.com\nport 443'), 'git@github.com:o/r.git',
+                     'ssh://ssh.github.com:443'),
+                    ((1, ''), '/local/r.git', None), ((1, ''), 'C:/r.git', None),
+                    ((1, ''), 'file:///g/r.git', None), ((1, ''), None, None)):
+                with self.subTest(url=url, ssh=ssh):
+                    run.return_value = ssh
+                    self.assertEqual(remotes.connect_url(url), address)
+                    if address:
+                        self.assertIsNotNone(netwait.address(address))
 
     def test_an_output_to_parse_has_no_diagnostics(self):
         argv = [sys.executable, '-c', "import sys; print('out'); print('note', file=sys.stderr)"]

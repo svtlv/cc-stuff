@@ -340,8 +340,8 @@ class DocsMatchTheDriver(unittest.TestCase):
 
 
 TEST_ONLY_HOOKS = re.compile(
-    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|AUTOPILOT_NET_CHECK|'
-    r'AUTOPILOT_WATCHDOG)\b')
+    r'\b(AUTOPILOT_CRASH_AT|AUTOPILOT_END_STAGES|AUTOPILOT_LOCK_STALE|AUTOPILOT_MIRROR_FENCE|'
+    r'AUTOPILOT_NET_CHECK|AUTOPILOT_WATCHDOG)\b')
 
 
 class TestOnlyHooksStayHidden(unittest.TestCase):
@@ -375,8 +375,8 @@ class TestOnlyHooksStayHidden(unittest.TestCase):
     def test_driver_md_documents_each_hook_as_test_only(self):
         text = DRIVER_DOC.read_text(encoding='utf-8')
         hooks = text.split('### Test-Only Hooks', 1)[1].split('\n#', 1)[0]
-        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_LOCK_STALE', 'AUTOPILOT_MIRROR_FENCE',
-                     'AUTOPILOT_NET_CHECK', 'AUTOPILOT_WATCHDOG'):
+        for name in ('AUTOPILOT_CRASH_AT', 'AUTOPILOT_END_STAGES', 'AUTOPILOT_LOCK_STALE',
+                     'AUTOPILOT_MIRROR_FENCE', 'AUTOPILOT_NET_CHECK', 'AUTOPILOT_WATCHDOG'):
             self.assertIn(f'`{name}=', hooks)
 
 
