@@ -2,7 +2,7 @@
 
 `changerun` stopped the run and brought its changes into the plan. `resume_run` goes on from there:
 
-    phase committed ──► somebody resumed the run already? ── yes ─────────────────┐
+    phase committed ──► a newer run goes on already? ── yes ──────────────────────┐
                                    │ no                                           │
                                    ▼                                              │
                         the inputs of the story? ── no ──► REFUSED                │
@@ -17,9 +17,10 @@ the new run, or ask the `run-stopped` question for a run that is still stopped. 
 change left (each one was refused) resumes its run too.
 
 Rules:
-- The resume is found before it is made: a newer session of the chain (`guard.newest`) means that
-  the run resumed, also by hand. An open journal of a resume (`half_resumed`) is no such proof: its
-  supervisor may not run. `resume_session` finishes it with the same session, so there is one run.
+- The resume is found before it is made: a newer run (`replaced_by`) means that the run goes on
+  already, also one that the user resumed or started (`AP run --step`). An open journal of a resume
+  (`half_resumed`) is no such proof: its supervisor may not run. `resume_session` finishes it with
+  the same session, so there is one run.
 - A stop of the user wins (`user_stopped`), also one that comes while the run is stopped for the
   batch: no resume then. The changes of the plan are `resume-failed`, and the user resumes the run.
   The resume waits for no lock: a stop that holds it goes first. The new session has `restart_by`
@@ -36,9 +37,9 @@ Rules:
   user resumes does it. Ticked work with no commit is `uncommitted`, each other one
   `resume-failed`. A busy lock or a flow that stops refuses nothing: the next pass looks again.
 
-Layer: it imports `changes`, `common`, `conductheal`, `conductprompt`, `conductrec`, `control`,
-`decide`, `decidejob`, `flows`, `guard`, `journal`, `questions`, `resumematch`, `sessions` and
-`uncommitted`. Only `changerun` imports it.
+Layer: it imports `changes`, `common`, `conductfail`, `conductheal`, `conductprompt`, `conductrec`,
+`control`, `decide`, `decidejob`, `flows`, `guard`, `journal`, `questions`, `resumematch`,
+`sessions` and `uncommitted`. Only `changerun` imports it.
 """
 import contextlib
 import io
@@ -47,8 +48,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    changes, common, conductheal, conductprompt, conductrec, control, decide, decidejob, flows,
-    guard, journal, questions, resumematch, sessions, uncommitted)
+    changes, common, conductfail, conductheal, conductprompt, conductrec, control, decide,
+    decidejob, flows, guard, journal, questions, resumematch, sessions, uncommitted)
 
 PHASES = ('committed', 'resuming')  # the phases of a batch that this module handles
 # the resume did not start the run (ValueError: a runner config that nobody can read)
@@ -61,7 +62,7 @@ def resume_run(flow, sid, step, story, entry, left, work):
     """One step of the phases `committed` and `resuming`. left: the open changes of the story.
     work: its plan (`changerun.Work`), or None when that is gone."""
     old = entry['session']
-    if half_resumed(old) or guard.newest(old) == old:
+    if half_resumed(old) or not replaced_by(flow, sid, old):
         if decide.flow_quiet(flow):  # a start would open a `done` flow again
             return
         if not half_resumed(old) and user_stopped(old):
@@ -80,8 +81,15 @@ def resume_run(flow, sid, step, story, entry, left, work):
         common.crash_point('change.resumed')
     applied(flow, sid, entry, left)
     release(flow, sid)
-    conductprompt.note(flow, f'the run {guard.newest(old)} of story {sid} goes on after its change '
-                             'requests', f'it resumes the run {old}')
+    conductprompt.note(flow, f'the run {replaced_by(flow, sid, old)} of story {sid} goes on after '
+                             'its change requests', f'it follows the run {old}')
+
+
+def replaced_by(flow, sid, session):
+    """The newest run that goes on for the stopped run session: one that resumes it, or a new run of
+    the story (`AP run --step`, which has no `restore_from`). None when there is none."""
+    newest = guard.newest(session)
+    return conductfail.newer_run(flow, sid, session) or (newest if newest != session else None)
 
 
 def user_stopped(session):

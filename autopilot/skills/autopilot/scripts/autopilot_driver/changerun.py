@@ -28,9 +28,9 @@ Rules:
   too. A change that ends a batch this way stays open for the run that the user resumes.
 - The run ended first: `run-finished`. A run that fails belongs to `conductfail`, and the change
   goes to the run that replaces it.
-- Somebody resumed or started the run in the middle of the revision (`run_started`): the copies are
-  old, so the batch and its decision end (`start_over`, `abandon`). The run has the committed
-  changes, and a new batch takes the others.
+- Somebody resumed or started the run in the middle of the revision (`changeresume.replaced_by`, and
+  `run_started` for a ready plan): the copies are old, so the batch and its decision end
+  (`start_over`, `abandon`). The run has the committed changes, and a new batch takes the others.
 - A prompt of the runner gets its queue question here too (`conductprompt.ask_run`): the batch owns
   the story, so `conductstory` does not see it.
 - Ticked work with no commit refuses the change (`uncommitted`) before any model starts: the commit
@@ -129,7 +129,7 @@ def to_run(conductor, info, sid, left):
         wait_stop(flow, sid, left, entry, rec)
     elif entry['phase'] in changeresume.PHASES:
         changeresume.resume_run(flow, sid, step, story, entry, left, work)
-    elif guard.newest(entry['session']) != entry['session']:
+    elif changeresume.replaced_by(flow, sid, entry['session']):
         start_over(work, flow, sid, entry, left)
     elif revise(work, flow, sid, left):
         conductrec.update_change(flow, sid, phase='committed')
@@ -166,7 +166,8 @@ def abandon(flow, sid, step, story, entry, left):
     that are still open."""
     session, work = entry['session'], work_of(flow, sid, step, story, bool(entry['session']))
     end_decisions(flow, sid, open_decisions(work, entry, left))
-    if guard.newest(session) != session if session else run_started(flow, sid, step, story):
+    if changeresume.replaced_by(flow, sid, session) if session \
+            else run_started(flow, sid, step, story):
         # a run of the user works on the plan: the copy would remove its ticks
         return changeresume.applied(flow, sid, entry, left)
     for view in left if work else ():

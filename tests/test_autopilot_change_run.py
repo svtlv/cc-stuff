@@ -145,6 +145,11 @@ class RunCase(apply_tests.RouteCase):
         git(self.wt, 'commit', '-qm', 'feat: one')
         return self.story('1')['run_session']
 
+    def start_by_hand(self):
+        """A run session of story 1 that the conductor did not start (`AP run --step`)."""
+        with decide.in_folder(self.wt):
+            return self.fake_run(self.flow, '1', PLAN_REL)['session']
+
     def stops_after_task(self, name=None, **fields):
         """The supervisor takes the stop from the inbox, and the run stops after its task."""
         name = name or self.story('1')['run_session']
@@ -854,6 +859,34 @@ class Revision(RunCase):
         self.step()
         self.assertEqual((self.text(), self.entry()['phase']), (ticked, None))
 
+    def test_a_new_run_of_the_user_in_the_revision_keeps_its_work(self):
+        one, two = self.revising('Add a column', 'Add a filter')
+        self.passes()
+        self.model_ends('fixed', REVISED)
+        self.passes()  # change 1 is committed, and the model works on change 2
+        new = self.start_by_hand()  # `AP run --step`: no `restore_from`
+        ticked = REVISED.replace('- [ ] add the column\n', '- [x] add the column\n')
+        self.write_plan(ticked)
+        self.model_ends('gave-up', ticked)
+        self.passes()
+        self.assertEqual((self.text(), self.entry()['phase']), (ticked, None))
+        self.assertEqual((self.line(one), self.line(two)),
+                         (('applied', 2, None), ('applying', None, None)))
+        self.assertEqual(self.story('1')['run_session'], new)
+        self.passes()
+        self.assertEqual((self.entry()['phase'], self.entry()['session'], self.entry()['batch']),
+                         ('stopping', new, [two]))
+
+    def test_a_flow_stop_after_a_new_run_of_the_user_keeps_its_work(self):
+        self.revising()
+        self.passes()
+        self.start_by_hand()
+        ticked = DONE.replace('- [ ] b\n', '- [x] b\n')
+        self.write_plan(ticked)
+        self.edit_flow_json(self.flow, state='stopping')
+        self.step()
+        self.assertEqual((self.text(), self.entry()['phase']), (ticked, None))
+
     def test_a_batch_that_ends_after_a_commit_keeps_the_new_plan(self):
         [cid] = self.revising()
         self.passes()
@@ -1123,6 +1156,18 @@ class Resume(RunCase):
         self.passes(2)
         self.assertEqual((self.resumed, self.line(cid)), ([], ('applied', 2, None)))
         self.assertEqual((self.story('1')['run_session'], self.entry()['phase']), (new, None))
+
+    def test_a_new_run_of_the_user_takes_the_place_of_the_resume(self):
+        for status in ('running', 'failed'):
+            with self.subTest(status=status):
+                self.setUp()
+                [cid] = self.committed()
+                new = self.start_by_hand()
+                self.end(new, status=status)
+                self.passes()
+                self.assertEqual((self.resumed, self.line(cid)), ([], ('applied', 2, None)))
+                self.assertEqual((self.story('1')['run_session'], self.entry()['phase']),
+                                 (new, None))
 
     def test_a_run_that_the_user_stops_in_the_batch_is_not_resumed(self):
         [cid] = self.committed()
@@ -1525,11 +1570,6 @@ class PlanReady(RunCase):
         self.edit_flow_json(self.flow, state='stopping')
         self.step()
         self.assertEqual((self.text(), self.entry()['phase']), (OPEN, None))
-
-    def start_by_hand(self):
-        """A run session of story 1 that the conductor did not start."""
-        with decide.in_folder(self.wt):
-            return self.fake_run(self.flow, '1', PLAN_REL)['session']
 
     def test_a_refused_change_starts_the_run_with_the_old_plan(self):
         cid = self.ready()
