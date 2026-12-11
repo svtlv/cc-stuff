@@ -10,8 +10,8 @@ a manager start, the env file of `jobs.write_env_file` (mode 0600), which the co
 deletes. A second start of the same flow is harmless: the new process finds the lock of the live
 one and exits at once (`conductor.cmd_flow_conduct`).
 
-`flowcmd` (the kind `complex` and `flow start --kind complex`) and the watchdog (a lost
-conductor) call `start`. They must not import `conductor`, which imports `flowcmd` for the stop
+`flowcmd` (`flow kind` and `flow start` with the kind `simple` or `complex`) and the watchdog (a
+lost conductor) call `start`. They must not import `conductor`, which imports `flowcmd` for the stop
 path: this module keeps that import cycle away.
 
 Layer: it imports only `common`, `hostenv` and `jobs`.

@@ -1,5 +1,7 @@
 """Autopilot 2: triage (flow kind), the approved epic revision, flow stop, story names and the
 inline loop of one chat that is orchestrator and worker at once."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -19,7 +21,8 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, supervisor)
+    cli, common, conductlaunch, conductrec, designstart, flowcmd, flowdone, flows, gate, jobs,
+    layout, questions, sessions, simplestory, supervisor)
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -86,8 +89,8 @@ if sys.argv[1:] == ['--version']:
 """
 
 
-class EpicGate(FlowState):
-    """flow kind and flow start refuse an epic when the runner has no design step."""
+class OldRunner(FlowState):
+    """A fake runner that has no design step."""
 
     def setUp(self):
         super().setUp()
@@ -113,6 +116,10 @@ class EpicGate(FlowState):
                       'upgrade it: run the autopilot-setup skill', out['error'])
         self.assertTrue(out['error'].endswith(f'\nrun {again} again after the upgrade'))
         return out['error']
+
+
+class EpicGate(OldRunner):
+    """flow kind and flow start refuse an epic when the runner has no design step."""
 
     def test_flow_kind_complex_is_refused_and_the_flow_stays_pending(self):
         flow = self.ap('flow', 'start', '--task', 'build the digest platform')['flow']
@@ -172,6 +179,125 @@ class EpicGate(FlowState):
         self.assertEqual(code, 1)
         self.assertIn('nothing starts', err['error'])
         self.assertNotIn('cannot write an epic', err['error'])
+
+
+class SimpleConductor(OldRunner):
+    """The conductor of a SIMPLE flow (Story 15). The commands run in this process, the launch is a
+    fake, and the runner is too old for an epic."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.launched, self.gates = [], []
+        patcher = unittest.mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(self.runner)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('AUTOPILOT_DESIGN', None)  # patch.dict puts it back
+        for target, name, value in (
+                (conductlaunch, 'start', self.fake_start),
+                (gate, 'require_ready', self.watched('require_ready', gate.require_ready)),
+                (gate, 'epic_refusal', self.watched('epic_refusal', gate.epic_refusal))):
+            patcher = unittest.mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.key('on')
+
+    def key(self, value):
+        self.write('.autopilot/config', f'driver_steps = {value}\n')
+
+    def fake_start(self, flow, by):
+        self.launched.append((flow, by))
+        return {'flow': flow, 'by': by, 'method': 'popen', 'pid': 1}
+
+    def watched(self, name, real):
+        """The real function of `gate`, with its name in self.gates at each call."""
+        def call(*args, **kwargs):
+            self.gates.append(name)
+            return real(*args, **kwargs)
+        return call
+
+    def run_here(self, *argv, code=0):
+        """The last JSON line of a driver command in this process."""
+        args, out, got = cli.build_parser().parse_args(argv), io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                args.fn(args)
+            except SystemExit as exc:
+                got = exc.code
+        self.assertEqual(got, code, out.getvalue())
+        return json.loads(out.getvalue().strip().splitlines()[-1])
+
+    def starts(self):
+        """(name, command) of each way to start a flow with a task or a plan file."""
+        (self.repo / 'plan.md').write_text('# Plan: x\n', encoding='utf-8')
+        start = ('flow', 'start', '--kind', 'simple', '--task', 'add caching')
+        return (('task', start), ('plan file', (*start, '--plan', 'plan.md')))
+
+    def pending(self):
+        flow = self.run_here('flow', 'start', '--task', 'add caching')['flow']
+        self.gates.clear()
+        return flow
+
+    def test_flow_start_simple_starts_the_conductor(self):
+        for name, argv in self.starts():
+            with self.subTest(start=name):
+                self.launched.clear()
+                self.gates.clear()
+                out = self.run_here(*argv)
+                flow = out['flow']
+                self.assertEqual(self.launched, [(flow, 'flow-start')])
+                self.assertEqual((out['kind'], out['stage'], out['conductor']['by']),
+                                 ('simple', 'plan', 'flow-start'))
+                self.assertEqual(self.gates, ['require_ready'])
+                rec, info = conductrec.read(flow), flows.load_flow(flow)
+                self.assertEqual((rec['state'], rec['pid']), ('running', None))
+                self.assertIs(conductrec.restart_due(flow, flowdone.flow_finished(info)), True)
+                if name == 'task':
+                    self.assertIsNone(info['plan'])
+                else:  # the conductor reads the plan file in flow.json
+                    self.assertTrue(Path(info['plan']).samefile(self.repo / 'plan.md'))
+                [note] = [e for e in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
+                          if e.get('text') == 'started the conductor (popen)']
+                self.assertEqual(note['reason'], simplestory.DRIVER_RUNS['simple'])
+
+    def test_flow_kind_simple_starts_the_conductor(self):
+        flow = self.pending()
+        self.assertEqual(self.launched, [])  # a flow in triage has no conductor
+        self.assertIsNone(conductrec.read(flow))
+        out = self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
+        self.assertEqual((out['kind'], out['conductor']['by']), ('simple', 'flow-kind'))
+        self.assertEqual(self.gates, [])
+        self.assertIs(conductrec.owns(flow, False), True)
+
+    def test_the_key_off_starts_nothing(self):
+        self.key('off')
+        for name, argv in self.starts():
+            with self.subTest(start=name):
+                self.gates.clear()
+                out = self.run_here(*argv)
+                self.assertNotIn('conductor', out)
+                self.assertIsNone(conductrec.read(out['flow']))
+                self.assertEqual(self.gates, ['require_ready'])
+        flow = self.pending()
+        self.assertEqual(self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple'),
+                         {'flow': flow, 'kind': 'simple', 'stage': 'plan'})
+        self.assertIsNone(conductrec.read(flow))
+        self.assertEqual((self.launched, self.gates), ([], []))
+
+    def test_the_old_runner_is_refused_for_an_epic_only(self):
+        flow = self.pending()
+        before = sorted((self.state / 'flows').iterdir())
+        for argv in (('flow', 'start', '--kind', 'complex', '--task', 'build the platform'),
+                     ('flow', 'kind', '--flow', flow, '--kind', 'complex')):
+            with self.subTest(command=argv[1]):
+                out = self.run_here(*argv, code=1)
+                self.assertIn('the plan runner is older than v1.7.0-windows.7', out['error'])
+        self.assertEqual(sorted((self.state / 'flows').iterdir()), before)
+        self.assertEqual(self.launched, [])
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
 
 
 class DesignApproval(EpicRepo):

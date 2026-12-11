@@ -20,7 +20,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    common, conductrec, flowdone, flows, mirror, recover, timing)
+    common, conductrec, flowdone, flows, mirror, recover, simplestory, timing)
 
 FLOW = 'flow-20261210-040000-abcd'
 
@@ -241,13 +241,14 @@ class RestartDue(TempCase):
                 self.make_flow(state=state)
                 self.assertFalse(conductrec.restart_due(FLOW, False))
 
-    def test_a_simple_or_pending_flow_or_a_flow_with_no_record_is_not_due(self):
-        self.assertFalse(conductrec.restart_due(FLOW, False))  # no record
-        self.record('running')
-        for kind in ('simple', flows.PENDING):
+    def test_a_pending_flow_or_a_flow_with_no_record_is_not_due(self):
+        for kind in flows.KINDS:
             with self.subTest(kind=kind):
                 self.make_flow(kind=kind)
-                self.assertFalse(conductrec.restart_due(FLOW, False))
+                self.assertFalse(conductrec.restart_due(FLOW, False))  # no record
+        self.record('running')
+        self.make_flow(kind=flows.PENDING)
+        self.assertFalse(conductrec.restart_due(FLOW, False))
         self.assertFalse(conductrec.restart_due('flow-unknown', False))
 
 
@@ -327,6 +328,89 @@ class Pending(TempCase):
         self.assertTrue(conductrec.count_restart(FLOW))
         self.assertEqual(conductrec.read(FLOW)['restarts'], 1)
         self.assertIsNone(conductrec.read(FLOW)['refused'])
+
+
+class SimpleFlow(TempCase):
+    """A SIMPLE flow (Story 15): its conductor has work until the flow is closed."""
+
+    record = RestartDue.record
+
+    def setUp(self):
+        super().setUp()
+        self.dead = dead_pid()
+        self.global_config.write_text('driver_steps = on\n', encoding='utf-8')
+
+    def simple(self, **fields):
+        """The simple flow with these fields; (its flow.json, whether it is finished)."""
+        self.make_flow(kind='simple', **fields)
+        info = flows.load_flow(FLOW)
+        return info, flowdone.flow_finished(info)
+
+    def record_of_a_flow(self):
+        self.simple()
+        self.record('running')
+
+    def work(self, info, finished):
+        """(pending, owns, restart_due) of the flow; the same with and with no given flow.json."""
+        found = [(conductrec.pending(FLOW, finished, given) is not None,
+                  conductrec.owns(FLOW, finished, given),
+                  conductrec.restart_due(FLOW, finished, given)) for given in (info, None)]
+        self.assertEqual(found[0], found[1])
+        return found[0]
+
+    def test_an_active_simple_flow_is_work_of_its_conductor(self):
+        info, finished = self.simple()
+        self.assertEqual(self.work(info, finished), (False, False, False))  # no record
+        self.record('running')
+        self.assertEqual(self.work(info, finished), (True, True, True))
+        conductrec.update(FLOW, pid=os.getpid(), token=common.own_token())
+        self.assertEqual(self.work(info, finished), (True, True, False))
+
+    def test_a_published_flow_that_is_not_closed_is_still_work(self):
+        """A kill between the publish record and the close of the flow (Story 15)."""
+        self.record_of_a_flow()
+        info, finished = self.simple(publish={'pr': 'https://example.invalid/pr/1'})
+        self.assertIs(finished, True)
+        self.assertEqual(self.work(info, finished), (True, True, True))
+
+    def test_a_quiet_flow_is_no_work_also_with_a_publish(self):
+        self.record_of_a_flow()
+        for state in flows.QUIET_STATES:
+            for publish in (None, {'pr': 'https://example.invalid/pr/1'}):
+                with self.subTest(state=state, publish=publish):
+                    self.assertEqual(self.work(*self.simple(state=state, publish=publish)),
+                                     (False, False, False))
+
+    def test_a_final_or_refused_record_and_the_key_off(self):
+        self.record_of_a_flow()
+        info, finished = self.simple()
+        for state in conductrec.FINAL:
+            with self.subTest(state=state):
+                self.record(state)
+                self.assertEqual(self.work(info, finished), (False, False, False))
+        self.record('running')
+        conductrec.update(FLOW, refused='no progress')  # no chat worker takes its place
+        self.assertEqual(self.work(info, finished), (False, True, False))
+        conductrec.update(FLOW, refused=None)
+        self.global_config.write_text('driver_steps = off\n', encoding='utf-8')
+        self.assertIs(conductrec.owns(FLOW, finished, info), False)
+
+    def test_a_finished_complex_flow_is_no_work(self):
+        self.make_flow()
+        self.record('running')
+        self.assertEqual(self.work(flows.load_flow(FLOW), True), (False, False, False))
+
+    def test_the_kind_test_and_the_reason_of_an_idle_flow(self):
+        for info, simple, reason in (
+                (None, False, 'unknown flow'), ({'kind': 'simple'}, True, None),
+                ({'kind': 'complex'}, False, None),
+                ({'kind': flows.PENDING}, False, 'the flow is pending, not simple or complex'),
+                ({'kind': 'simple', 'state': 'stopping'}, True, 'the flow is stopping')):
+            with self.subTest(info=info):
+                self.assertIs(simplestory.is_simple(info), simple)
+                self.assertEqual(simplestory.idle_reason(info), reason)
+        self.global_config.write_text('driver_steps = off\n', encoding='utf-8')
+        self.assertEqual(simplestory.idle_reason({'kind': 'simple'}), 'driver_steps is off')
 
 
 class StoryRecord(TempCase):

@@ -1,4 +1,4 @@
-"""conductor: `flow conduct`, the conductor of a complex flow (Story 4).
+"""conductor: `flow conduct`, the conductor of a flow (Story 4; a simple flow: Story 15).
 
 The classes start no process. They call `Conductor.step` in this process over the fixture of
 test_autopilot_conductor_prompt: a design session as a `Supervisor` object with a fake runner, and
@@ -23,10 +23,11 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    common, conductlaunch, conductlease, conductor, conductprompt, conductrec, conductstory,
-    decide, designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate, journal,
-    questions, timing, waiting, wake)
+    common, conductlaunch, conductlease, conductor, conductprompt, conductrec, conductsimple,
+    conductstory, decide, designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate,
+    journal, questions, timing, waiting, wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
+import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_conductor_prompt import CHOICE, SID  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
@@ -820,8 +821,8 @@ class Leases(prompt_tests.PromptCase):
         self.assertIsNone(self.leases.claimed)
 
 
-class Gate(FlowRepo):
-    """When a conductor starts, and when it exits with no work."""
+class GateCase(FlowRepo):
+    """A repository as the current folder, and a start of the conductor that starts no process."""
 
     def setUp(self):
         super().setUp()
@@ -843,6 +844,10 @@ class Gate(FlowRepo):
     def pending(self):
         return flows.start_flow(None, 'add a design step', str(self.repo))['flow']
 
+
+class Gate(GateCase):
+    """When a conductor starts, and when it exits with no work."""
+
     def test_the_key_off_starts_no_conductor_and_the_status_is_as_before(self):
         flow = self.pending()
         with self.key(False):
@@ -861,10 +866,9 @@ class Gate(FlowRepo):
             out = flowcmd.set_kind(flow, 'complex')
         self.assertEqual(self.launched, [(flow, 'flow-kind')])
         self.assertEqual(out['conductor']['by'], 'flow-kind')
-        other = self.pending()
-        with self.key(True):
-            flowcmd.set_kind(other, 'simple')
-        self.assertEqual(len(self.launched), 1)  # a simple flow gets none
+        [note] = [e for e in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
+                  if e.get('text') == 'started the conductor (popen)']
+        self.assertIn('the stories of the complex flow', note['reason'])
 
     def test_flow_start_kind_complex_starts_the_conductor(self):
         args = types.SimpleNamespace(task='add a design step', plan=None, kind='complex',
@@ -913,18 +917,20 @@ class Gate(FlowRepo):
         self.assertEqual(self.launched, [(flow, 'flow-kind')])
 
     def test_conduct_is_idle_for_a_flow_with_no_work(self):
-        simple = flows.start_flow('simple', 'x', str(self.repo))['flow']
+        pending = self.pending()
         stopped = flows.start_flow('complex', 'x', str(self.repo))['flow']
         with flows.edit_flow(stopped) as info:
             info['state'] = 'stopped'
         done = flows.start_flow('complex', 'x', str(self.repo))['flow']
         conductrec.update(done, state='done')
         with self.key(True):
-            self.assertEqual(conductor.conduct(simple)['reason'], 'the flow is simple, not complex')
+            self.assertEqual(conductor.conduct(pending), {
+                'flow': pending, 'conductor': 'idle',
+                'reason': 'the flow is pending, not simple or complex'})
             self.assertEqual(conductor.conduct(stopped)['reason'], 'the flow is stopped')
             self.assertEqual(conductor.conduct(done)['reason'], 'the conductor record is done')
-            self.assertEqual(conductor.conduct(self.pending())['conductor'], 'idle')
-        self.assertIsNone(conductrec.read(simple))
+            self.assertEqual(conductor.conduct('flow-unknown')['reason'], 'unknown flow')
+        self.assertIsNone(conductrec.read(pending))
 
     def test_a_second_conductor_exits_at_once(self):
         flow = flows.start_flow('complex', 'x', str(self.repo))['flow']
@@ -933,6 +939,71 @@ class Gate(FlowRepo):
             out = conductor.conduct(flow)
         self.assertEqual(out, {'flow': flow, 'conductor': 'busy',
                                'reason': 'another conductor runs this flow'})
+
+
+class SimpleFlow(GateCase):
+    """A SIMPLE flow (Story 15): the conductor gives each pass to `conductsimple`."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+        self.passes = []
+
+    def passed(self, conductor_, rec, info):
+        self.passes.append((conductor_.flow, rec['state'], info['kind']))
+
+    def step(self):
+        return conductor.Conductor(self.flow, 'test').step()
+
+    def test_a_pass_goes_to_the_simple_stages(self):
+        conductrec.update(self.flow, state='waiting', step='stories',
+                          ask={'qid': 'q-1', 'why': 'start'})  # no stage of a complex flow runs
+        with mock.patch.object(conductsimple, 'conduct', self.passed), \
+                mock.patch.object(conductstory, 'conduct', refuse('conductstory.conduct')), \
+                mock.patch.object(conductor.Conductor, 'wait_ask', refuse('wait_ask')), \
+                mock.patch.object(conductor.Conductor, 'design', refuse('design')):
+            self.assertIsNone(self.step())
+        self.assertEqual(self.passes, [(self.flow, 'waiting', 'simple')])
+
+    def test_a_final_record_or_a_quiet_flow_gives_no_pass(self):
+        with mock.patch.object(conductsimple, 'conduct', refuse('conductsimple.conduct')):
+            for state in conductrec.FINAL:
+                with self.subTest(record=state):
+                    conductrec.update(self.flow, state=state)
+                    self.assertEqual(self.step(), {'flow': self.flow, 'conductor': state})
+            conductrec.update(self.flow, state='running')
+            for state in flows.QUIET_STATES:
+                with self.subTest(flow=state):
+                    self.edit_flow_json(self.flow, state=state)
+                    self.assertEqual(self.step()['conductor'], 'quiet')
+
+    def test_a_published_flow_that_is_not_closed_gets_its_pass(self):
+        self.edit_flow_json(self.flow, publish={'pr': 'https://example.invalid/pr/1'})
+        conductrec.update(self.flow, state='running')
+        with mock.patch.object(conductsimple, 'conduct', self.passed):
+            self.assertIsNone(self.step())
+        self.assertEqual(len(self.passes), 1)
+
+    def test_an_old_runner_runs_it_and_no_epic_gate_is_called(self):
+        """The runner gate is for an epic only. The other functions of `gate` stay real: a plan
+        and a run start call them."""
+        runner = kill.executable(Path(self.tmp.name) / 'ralphex-old',
+                                 "print('ralphex v1.7.0-windows.6')\n")
+        gates = [name for name in vars(gate) if name.startswith('epic_')] + ['require_epic']
+        self.assertGreaterEqual(len(gates), 3)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(runner)}))
+            os.environ.pop('AUTOPILOT_DESIGN', None)  # the fence says that each runner is new
+            self.assertTrue(gate.epic_items())  # the runner is too old for an epic
+            for name in gates:
+                stack.enter_context(mock.patch.object(gate, name, refuse(f'gate.{name}')))
+            stack.enter_context(self.key(True))
+            out = conductor.conduct(self.flow)
+        self.assertEqual((out['flow'], out['conductor']), (self.flow, 'quiet'))
+        self.assertEqual(conductrec.read(self.flow)['pid'], os.getpid())
+        [note] = [e for e in common.read_jsonl(common.flow_dir(self.flow) / 'decisions.jsonl')
+                  if e.get('text') == 'the conductor started (by user)']
+        self.assertIn('the publish of the simple flow', note['reason'])
 
 
 class Imports(unittest.TestCase):

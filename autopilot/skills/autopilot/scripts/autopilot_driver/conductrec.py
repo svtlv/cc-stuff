@@ -1,8 +1,8 @@
 """The conductor record of a flow (Story 4): `<flow folder>/conductor.json`.
 
-The conductor (`AP flow conduct`) runs the design stage of a complex flow with no worker and no
-chat. The record keeps each step that it did, so a conductor that starts again continues at the
-same step and asks no answered prompt again:
+The conductor (`AP flow conduct`) runs a complex or a simple flow with no worker and no chat. The
+record keeps each step that it did, so a conductor that starts again continues at the same step and
+asks no answered prompt again:
 
     pid, token      the conductor process and its start token (a pid used again is not it)
     state           running | waiting | done | stopped (done and stopped: nothing restarts it)
@@ -13,7 +13,8 @@ same step and asks no answered prompt again:
     check, explain  the `design check` verdict and the path of `epic-explain.md`
     review_qid      the design-review question
     ask             the open driver question of the conductor: {qid, why, session}
-    stories         story id: the story record of the story stages (Story 11, `story`):
+    stories         story id: the story record of the story stages (Story 11, `story`); a simple
+                    flow has the one id `simplestory.SIMPLE_ID` (Story 15):
                         stage         worktree | plan | run | ran | ci | merge | ended
                         plan_session  the plan session of the story (`guard.newest` follows it)
                         plan_file     the plan file of the done plan session
@@ -58,20 +59,21 @@ The record is in the state mirror (`mirror.MIRRORED`). Each change reads it agai
 lock and writes it with `write_json`.
 
 The watchdog (`conductwatch`) starts a lost conductor again: `pending` (work is left) and
-`restart_due` (work is left and no conductor lives). It counts each start with `count_restart`:
+`restart_due` (work is left and no conductor lives). `simplestory.has_work` is the rule for the
+kind and the state of the flow. The watchdog counts each start with `count_restart`:
 MAX_RESTARTS starts in a row that change no step field end the restarts (`refused`).
 
 `owns` tells the readers of the claims (`flow recover`, `handoff.needed`) that the claim `driver`
 is no chat worker: the conductor runs the parts of the flow, and the watchdog starts a lost one.
 
-Layer: it imports only `common`, `flows` and `timing`. The caller gives the test of a finished
-flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module stays below
-`flowdone`.
+Layer: it imports only `common`, `flows`, `simplestory` and `timing`. The caller gives the test of a
+finished flow (`flowdone.flow_finished`) to `pending`, `restart_due` and `owns`, so this module
+stays below `flowdone`.
 """
 import contextlib
 import json
 
-from . import common, flows, timing
+from . import common, flows, simplestory, timing
 from .common import now, read_json, write_json
 
 RECORD = 'conductor.json'
@@ -203,16 +205,14 @@ def locked(flow):
 
 def pending(flow, finished, info=None):
     """The record when the conductor of the flow has work left, live or not, else None: an
-    active complex flow that is not quiet and not finished, and a record that is not `done` or
-    `stopped` and that the watchdog did not give up (`refused`).
+    active flow with work (`simplestory.has_work`: also a simple flow that is published but not
+    closed), and a record that is not `done` or `stopped` and that the watchdog did not give up
+    (`refused`).
 
     finished: `flowdone.flow_finished` of the flow; info: its flow.json, when the caller has it.
     """
-    if finished:
-        return None
     info = info if info is not None else flows.load_flow(flow)
-    if not isinstance(info, dict) or info.get('kind') != 'complex' \
-            or info.get('state') in flows.QUIET_STATES:
+    if not simplestory.has_work(info, finished):
         return None
     rec = read(flow)
     if rec is None or rec.get('state') in FINAL or rec.get('refused'):
@@ -224,11 +224,8 @@ def owns(flow, finished, info=None):
     """True when the conductor owns the work of the flow: `driver_steps` is on for its repository,
     and its record is not `done` or `stopped` (a live or lost conductor, also one that the
     watchdog gave up: `refused`). No chat worker starts for a part of such a flow."""
-    if finished:
-        return False
     info = info if info is not None else flows.load_flow(flow)
-    if not isinstance(info, dict) or info.get('kind') != 'complex' \
-            or info.get('state') in flows.QUIET_STATES:
+    if not simplestory.has_work(info, finished):
         return False
     rec = read(flow)
     return rec is not None and rec.get('state') not in FINAL \

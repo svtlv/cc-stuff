@@ -301,6 +301,19 @@ class ConductorPass(CheckCase):
                 self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
         self.assertEqual(self.starts, [])
 
+    def test_a_lost_conductor_of_a_simple_flow_starts_again(self):
+        """Story 15: also when the flow is published and a kill came before its close."""
+        for n, info in enumerate(({}, {'publish': {'pr': 'https://example.invalid/pr/1'}}), 1):
+            with self.subTest(info=info):
+                self.flow(repo=str(self.repo), kind='simple', **info)
+                self.conductor(stage='plan', step=f'pass-{n}')
+                self.assertTrue(conductwatch.has_work())
+                self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+                self.assertEqual(self.starts, [(FLOW, 'watchdog')] * n)
+        self.flow(repo=str(self.repo), kind='simple', state='done', **info)
+        self.assert_found(watchdog.SKIP, 'its conductor has no work', False)
+        self.assertFalse(conductwatch.has_work())
+
     def test_a_done_or_stopped_record_starts_nothing(self):
         for state in conductrec.FINAL:
             with self.subTest(state=state):
