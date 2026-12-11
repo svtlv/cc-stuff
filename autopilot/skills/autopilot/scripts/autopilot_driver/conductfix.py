@@ -11,6 +11,8 @@ or while a conflict stopped its merge:
          │                         ├─► asked: the queue question waits for its answer ──┐
          │                         ├─► gave-up: `Try the decision again` ───────────────┤
          │                         ├─► USER: only the user can change its checks        │
+         │                         ├─► LATER: its checks have no result yet. The caller │
+         │                         │      reads them again, and then: they failed ──────┤
          │                         └─► a wrong `fixed`: the checks fail again, no merge ┤
          └──────────────────────────── the next attempt ◄───────────────────────────────┘
 
@@ -35,6 +37,11 @@ Rules:
   a fix of the user). Then the cause is gone, and no model starts.
 - A model repairs a failed check only. When the checks of a fix wait for a manual job, or the user
   closed the request (`decidecheck.NEEDS_USER`), no attempt starts: USER, and the caller asks.
+- Slow checks and a lost network ask no question (`decidecheck.NOT_FINAL`): its timer would stop the
+  flow after a good fix. LATER gives the checks back to the CI wait of the caller, in the same
+  cycle. A CI record that is newer than the start of the model shows that the caller read them again.
+- The user can end the cause: `gone` of the caller. The cycle asks it before each attempt and before
+  the limit question, and never while a model runs or a question waits. A stop answer comes first.
 - A story that needs no fix any more goes to `settled`: nobody answers the question of its open
   decision. The model of a merged story ends first. A story that a newer run, a requeue or an end
   with no merge took away stops its model: it would commit in the worktree of the new work.
@@ -50,7 +57,8 @@ from . import (
 
 CI, MERGE = 'ci-failed', 'merge-conflict'  # the events; also the `why` of their limit question
 ATTEMPTS = 2                   # the decisions of one cycle
-FIXED, WAIT, USER = 'fixed', 'wait', 'user'  # the results of `handle` that are no stop
+# the results of `handle` that are no stop
+FIXED, WAIT, USER, LATER = 'fixed', 'wait', 'user', 'later'
 ENTRY = {'refs': [], 'answered': False, 'answer': None, 'base': 0, 'exhausted': False}
 LIVE = ('starting', 'running', 'lost')  # the states of a decision whose model can still work
 MAX_FILES = 20                 # the conflict files that the event text names
@@ -147,17 +155,20 @@ def event_text(event, flow, sid, facts, attempt, answer=None):
     return '\n'.join(lines)
 
 
-def handle(conductor, sid, story, event, subject, text, ask):
+def handle(conductor, sid, story, event, subject, text, ask, gone=None):
     """One step of the fix cycle of the event of story sid. subject: the subject of its decisions;
     text(attempt, answer): the event text of the next one; ask(event): the limit question of the
-    story. FIXED (the driver checked the fix), WAIT, USER (the checks of the fix need the user), or
-    the result of the stop path."""
+    story; gone(): True when the user ended the cause, so no attempt is necessary. FIXED (the driver
+    checked the fix, or the cause is gone), WAIT, USER (the checks of the fix need the user), LATER
+    (they have no result yet), or the result of the stop path."""
     flow = conductor.flow
     entry = entry_of(story, event)
     if decide.flow_quiet(flow):
         return WAIT
 
     def attempt(**fields):
+        if gone and gone():
+            return FIXED
         return begin(flow, sid, event, subject, text, ask, dict(entry, **fields))
 
     if entry['exhausted']:  # the limit question was not asked yet: a kill came first
@@ -171,7 +182,15 @@ def handle(conductor, sid, story, event, subject, text, ask):
         return FIXED
     if view.get('outcome') == 'asked':
         return asked(conductor, sid, event, entry, view, ask, attempt)
+    if view.get('problem') in decidecheck.NOT_FINAL:
+        return attempt() if read_after(story, view) else LATER
     return gave_up(conductor, event, view, attempt)
+
+
+def read_after(story, view):
+    """True when the CI record of the story is newer than the model of the decision: its result
+    belongs to the fix."""
+    return ((story['ci'] or {}).get('t') or 0) > decidecheck.started(view)
 
 
 def begin(flow, sid, event, subject, text, ask, entry):

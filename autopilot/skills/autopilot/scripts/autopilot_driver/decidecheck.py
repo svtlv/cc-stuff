@@ -24,7 +24,8 @@ from pathlib import Path
 from . import ciwait, common, decidejob, design, flows, guard, plancheck, sessions
 
 PLAN_PASSES = ('ready', 'warnings')  # the verdicts of plancheck.check_plan that a runner takes
-# the reason classes of a state that can still change: check again, up to CHECK_WAIT_S
+# the reason classes of a state that can still change: check again, up to CHECK_WAIT_S. After that
+# time no check failed yet, so `decide` asks no driver question: the caller goes on with its CI wait
 NOT_FINAL = ('pending', 'lookup')
 # the reason classes of a `fixed` that the real state refutes: `decide` asks no driver question,
 # because the caller starts the next attempt or asks its own question (`conductfix`)
@@ -32,7 +33,7 @@ REFUTED = ('checks', 'no-merge')
 # the results of the checks of a fix that only the user can change: no check failed, so no attempt
 # follows, and the caller asks its own question
 NEEDS_USER = ('manual', 'closed')
-NO_QUESTION = REFUTED + NEEDS_USER
+NO_QUESTION = REFUTED + NEEDS_USER + NOT_FINAL
 
 
 def subject_path(rec):

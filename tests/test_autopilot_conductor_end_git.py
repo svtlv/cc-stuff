@@ -43,8 +43,8 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    ciwait, common, conductci, conductend, conductor, conductrec, decide, epicmerge, flows,
-    flowtext, jobs, publish, questions, sessions, steps, wake)
+    ciwait, common, conductci, conductend, conductor, conductrec, decide, decidejob, epicmerge,
+    flows, flowtext, jobs, publish, questions, sessions, steps, wake)
 from test_autopilot import python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_e2e import EndToEnd  # noqa: E402  (it has no test of its own)
@@ -443,6 +443,33 @@ class Scenario(EndGitCase):
         for sid in ('1', '2'):
             self.assert_story_ended(sid)
         self.assertEqual((self.decisions(), flows.flow_questions(self.flow)), ([], []))
+        self.assert_flow_done()
+
+    def test_a_conflict_that_the_user_merges_on_the_host_holds_no_story(self):
+        self.begin({sid: {'src/sources.py': f"{name} = ['{name.lower()}']\n"}
+                    for sid, name in (('1', 'RSS'), ('2', 'TELEGRAM'))}, PARALLEL)
+
+        def asked():
+            return [sid for sid, story in (self.record().get('stories') or {}).items()
+                    if (story.get('ask') or {}).get('why') == conductend.MERGE]
+        with mock.patch.object(decidejob, 'MAX_FLOW_STARTS', 0):  # the user resolves it
+            self.assertIsNone(self.passes(asked))
+        [sid] = asked()
+        branch, clone = self.step_info(sid)['branch'], Path(self.tmp.name) / 'user'
+        git(self.tmp.name, 'clone', '-q', '-b', branch, str(self.remote), str(clone))
+        git(clone, 'merge', '-q', '-X', 'ours', '-m', 'resolve the conflict', f'origin/{EPIC}')
+        git(clone, 'switch', '-q', EPIC)
+        git(clone, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #12', branch)
+        git(clone, 'push', '-q', 'origin', EPIC, branch)  # the host keeps the branch of the story
+        [q] = flows.flow_questions(self.flow)
+        questions.answer(q['qid'], choice=q['options'].index(conductend.TRY_AGAIN) + 1)
+        self.assertEqual(self.passes(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual([s.split(' (')[0] for s in self.epic_log('-4')[1:3]], [
+            'Merge pull request #12', f'docs(epic): story {sid} done'])
+        for story in ('1', '2'):
+            self.assert_story_ended(story)
+        self.assertEqual(len(self.creates()), 3)  # no second request for the story
+        self.assertEqual((self.decisions(), len(flows.flow_questions(self.flow))), ([], 1))
         self.assert_flow_done()
 
     def test_no_gh_merges_with_no_ci_wait(self):

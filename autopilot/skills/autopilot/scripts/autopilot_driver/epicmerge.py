@@ -81,12 +81,13 @@ def check_run(flow, sid, step, state, wt, branch, retry=False):
     if git(wt, 'cat-file', '-e', f'{sha}^{{commit}}')[0] != 0:
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is not in the '
                         'repository: publish the story again')
-    # with the steps of the driver, `take_remote` brings in a request that was merged on the host
-    if not retry and is_ancestor(wt, sha, branch) and not timing.driver_steps(
-            require_flow(flow)['repo']):
+    # with the steps of the driver, `take_remote` brings in a request that was merged on the host,
+    # also one whose conflict the user resolved there: the commit that conflicted is merged now
+    there = not retry and is_ancestor(wt, sha, branch)
+    if there and not timing.driver_steps(require_flow(flow)['repo']):
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is already in {branch}: '
                         'publish the new work of the story first')
-    if state == 'blocked' and step.get('conflict_sha') == sha:
+    if state == 'blocked' and step.get('conflict_sha') == sha and not there:
         raise FlowError(f'story {sid} still has the commit that conflicted ({sha[:12]}): merge '
                         f'{branch} into the story branch, resolve the conflicts, publish again')
 

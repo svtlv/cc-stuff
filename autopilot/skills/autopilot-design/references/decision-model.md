@@ -266,8 +266,8 @@ the story.
 4. Run `AP publish <run-session> --step <story>` with the ids of the event
    text. It pushes the branch and keeps the pull request.
 5. Write the outcome `fixed` and stop. Do not wait for the new checks: the
-   driver reads them for at most one hour. Failed checks use up the attempt.
-   Checks that still run after that hour count as `gave-up`.
+   driver reads them, also when they run for hours. Failed checks use up the
+   attempt.
 6. A cause outside the work of the story (a fault in the integration branch,
    a missing secret, a service that is down), or a fix that changes the
    scope of the story: do not make it. Add one critical question with the

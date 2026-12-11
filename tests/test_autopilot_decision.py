@@ -1418,7 +1418,8 @@ class Checks(DecisionCase):
                 rec = self.outcome('ci-failed', subject, 'fixed')
                 self.assertEqual((rec['state'], rec['check']), ('checking', reason))
                 self.model_ended_long_ago(rec, decidejob.CHECK_WAIT_S + 1)
-                self.assert_failed(self.advance(rec), reason)
+                # no check failed: the caller waits on, and its user gets no question
+                self.assert_failed(self.advance(rec), reason, asked=False)
 
     def test_a_failed_lookup_or_early_failed_checks_keep_the_decision_checking(self):
         answer = self.fake_gh()

@@ -22,13 +22,24 @@ Rules:
 - A refusal with no network asks no question (`offline`): its timer would stop the flow of a user
   who is away. A later pass tries again.
 
-Layer: it imports `common`, `conductprompt`, `flows`, `gitlock`, `journal`, `netwait`, `publish`,
-`readiness`, `remotes` and `steps`. Its caller is `conductend`.
+`publish_story` runs the publish itself.
+
+Layer: it imports `common`, `conductprompt`, `decide`, `flows`, `gitlock`, `journal`, `netwait`,
+`publish`, `readiness`, `remotes` and `steps`. Its caller is `conductend`.
 """
+import argparse
+import contextlib
+import io
+import json
 import os
+import sys
 
 from . import (
-    common, conductprompt, flows, gitlock, journal, netwait, publish, readiness, remotes, steps)
+    common, conductprompt, decide, flows, gitlock, journal, netwait, publish, readiness, remotes,
+    steps)
+
+# what a refused publish or merge raises: `common.die`, a wrong state, a held lock or a lost folder
+REFUSALS = (SystemExit, flows.FlowError, common.LockTimeout, journal.JournalError, OSError)
 
 
 def open_op(flow, kind, sid):
@@ -45,6 +56,23 @@ def published(flow, sid, step, session):
         and bool(step.get('published_sha')) \
         and bool(step.get('pr') or step.get('pr_skipped') == publish.NO_TOOL) \
         and not open_op(flow, 'publish', sid)
+
+
+def publish_story(flow, sid, session, wt):
+    """`AP publish <session> --step <sid>` in the story worktree: (its JSON result, the problem or
+    None)."""
+    args = argparse.Namespace(session=session, step=sid, base=None, mode=None, title=None,
+                              body_file=None, draft=False)
+    out, result, problem = io.StringIO(), {}, None
+    try:
+        with contextlib.redirect_stdout(out), decide.in_folder(wt or '.'):
+            publish.publish_run(args)
+    except REFUSALS as exc:
+        problem = conductprompt.problem_of(exc, out.getvalue())
+    sys.stdout.write(out.getvalue())
+    if problem is None:
+        result = json.loads(out.getvalue().strip().splitlines()[-1])
+    return result, problem
 
 
 def unpublished(step):

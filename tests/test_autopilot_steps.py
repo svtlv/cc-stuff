@@ -2138,6 +2138,23 @@ class MergedOnTheHost(EpicRepo):
         self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
         self.assertIn('Crawler catalog (#11)', self.in_sync())
 
+    def test_a_conflict_that_was_resolved_and_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'one\n'})
+        self.story(self.flow, '2', {'a.txt': 'two\n'})
+        epicmerge.merge_step(self.flow, '1')
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['conflicts'], ['a.txt'])
+        with self.assertRaisesRegex(flows.FlowError, 'still has the commit that conflicted'):
+            epicmerge.merge_step(self.flow, '2')  # the remote has no merge yet
+        self.on_host(('merge', '-q', '--no-ff', '-X', 'ours', '-m', 'Merge pull request #12',
+                      self.branch_of('2')))
+        out = epicmerge.merge_step(self.flow, '2')
+        self.assertEqual((out['merged'], out['state'], out['cleanup']['done']),
+                         (True, 'done', True))
+        step = self.flow_json(self.flow)['steps']['2']
+        self.assertFalse({'conflicts', 'conflict_sha'} & set(step))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 2 done',
+                                              'Merge pull request #12'])
+
     def test_a_branch_that_cannot_fast_forward_merges_nothing(self):
         self.story(self.flow, '1', {'a.txt': 'a\n'})
         tip = self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))

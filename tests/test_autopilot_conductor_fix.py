@@ -23,7 +23,7 @@ from autopilot_driver import (  # noqa: E402
 import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
 
 CI, MERGE, FIXED, WAIT = conductfix.CI, conductfix.MERGE, conductfix.FIXED, conductfix.WAIT
-USER = conductfix.USER
+USER, LATER = conductfix.USER, conductfix.LATER
 Killed = fail_tests.story_tests.Killed
 PR = 'https://github.com/o/r/pull/7'
 RUN = '20261210-120000-run-s1'
@@ -50,14 +50,14 @@ class FixCase(fail_tests.FailCase):
         """The question function of the caller; a test can give another result."""
         self.asks.append(why)
 
-    def handle(self, event=CI, sid='1'):
+    def handle(self, event=CI, sid='1', gone=None):
         subject = {'story': sid, 'pr': PR} if event == CI else {'story': sid}
         facts = {'session': RUN, 'pr': PR, 'checks': {'failed': 2, 'total': 5},
                  'branch': 'epic/digest', 'worktree': '/wt/epic', 'conflicts': ['src/app.py']}
         return conductfix.handle(
             self.conductor, sid, self.story(sid), event, subject,
             functools.partial(conductfix.event_text, event, self.flow, sid, facts),
-            self.limit_question)
+            self.limit_question, gone)
 
     def cycle(self, event=CI, sid='1'):
         return conductfix.entry_of(self.story(sid), event)
@@ -224,6 +224,58 @@ class Fixed(FixCase):
         self.checks = {'result': 'manual'}  # a fix of the user, with a manual job
         self.assertEqual(self.handle(), USER)
         self.assertEqual((self.decisions(), self.asks), ([ref], []))
+
+    def slow_checks(self, ref, result):
+        """The model of ref fixed it, and its checks have no result after CHECK_WAIT_S."""
+        self.checks = result
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+        self.assertEqual(self.handle(), WAIT)
+        flow, did = decide.parse_ref(ref)
+        rec = decide.read_record(flow, did)
+        rec['starts'][-1]['end'] -= decidejob.CHECK_WAIT_S + 1
+        decide.save(rec)
+
+    def test_checks_with_no_result_go_back_to_the_ci_wait_and_use_no_attempt(self):
+        for result, problem in (({'result': 'pending'}, 'pending'), (None, 'lookup')):
+            with self.subTest(problem=problem):
+                conductfix.renew(self.flow, '1', CI)
+                conductrec.update_story(self.flow, '1', ci={'url': PR, 't': common.now() - 9,
+                                                            'checks': {'result': 'failed'}})
+                ref, count = self.first(), len(self.decisions())
+                self.slow_checks(ref, result)
+                self.assertEqual((self.handle(), self.handle()), (LATER, LATER))  # after a kill
+                rec = self.decision(ref)
+                self.assertEqual((rec['outcome'], rec['problem'], rec['driver_question']),
+                                 ('gave-up', problem, None))
+                self.assertEqual((len(self.decisions()), self.asks), (count, []))
+                # the caller read the checks again, and now they failed: the next attempt
+                conductrec.update_story(self.flow, '1', ci={'url': PR, 't': common.now(),
+                                                            'checks': {'result': 'failed'}})
+                self.assertEqual(self.handle(), WAIT)
+                self.assertEqual((len(self.decisions()), self.asks), (count + 1, []))
+                self.assertIn('fix attempt 2 of 2', self.job(self.cycle()['refs'][-1]))
+
+    def test_a_cause_that_is_gone_starts_no_attempt_and_asks_no_limit_question(self):
+        gone = mock.Mock(return_value=True)
+        self.assertEqual(self.handle(MERGE, gone=gone), FIXED)
+        self.assertEqual((self.decisions(MERGE), self.asks), ([], []))
+        for count in (1, 2):
+            with self.subTest(attempts=count):
+                ref = self.first(MERGE) if count == 1 else self.cycle(MERGE)['refs'][-1]
+                gone.reset_mock()
+                self.assertEqual(self.handle(MERGE, gone=gone), WAIT)
+                gone.assert_not_called()  # the model runs: no lookup in each pass
+                self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed it'})
+                self.assertEqual(self.handle(MERGE, gone=gone), FIXED)
+                self.assertEqual((len(self.decisions(MERGE)), self.asks), (count, []))
+                gone.return_value = False
+                self.assertEqual(self.handle(MERGE, gone=gone), WAIT)
+                gone.return_value = True
+        self.assertEqual(self.asks, [MERGE])
+
+    def test_a_stop_answer_wins_over_a_cause_that_is_gone(self):
+        self.choose(self.asks_user(self.first(MERGE), event=MERGE), 'Stop the story')
+        self.assertEqual(self.handle(MERGE, gone=lambda: True)['conductor'], 'stopped')
 
     def test_the_checks_of_a_fix_get_one_lookup_each_poll_time(self):
         ref, seen = self.first(), []

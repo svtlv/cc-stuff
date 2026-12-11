@@ -704,6 +704,55 @@ class Checks(EndCase):
                 self.assertIn('fix attempt 1 of 2', self.job(self.newest(CI)))
         self.assertEqual(self.merges, [])
 
+    def slow_checks(self):
+        """The fix of the newest model is published, and its checks still run after the time that
+        the decision waits for them."""
+        ref = self.newest(CI)
+        self.checks_run()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+        self.assertIsNone(self.advance())
+        flow, did = decide.parse_ref(ref)
+        rec = decide.read_record(flow, did)
+        self.assertEqual(rec['state'], 'checking')
+        rec['starts'][-1]['end'] -= decidejob.CHECK_WAIT_S + 1
+        decide.save(rec)
+
+    def test_slow_checks_of_a_fix_go_on_in_the_ci_wait_with_no_question(self):
+        ref = self.fail_checks()
+        self.slow_checks()
+        for _ in range(3):
+            self.assertIsNone(self.advance())
+            self.assertEqual((self.stage(), self.open_questions()), ('ci', []))
+        self.assertEqual(self.decision(ref)['problem'], 'pending')
+        self.assertIsNone(self.story()['ci']['checks']['result'])
+        self.restart()
+        self.checks_pass()
+        self.advance()
+        self.advance()
+        self.assertEqual((self.states()['1'], self.decisions(CI)), ('done', [ref]))
+
+    def test_slow_checks_that_fail_at_last_use_up_the_attempt(self):
+        for attempt in range(conductfix.ATTEMPTS):
+            if not attempt:
+                self.fail_checks()
+            self.slow_checks()
+            self.advance()
+            self.checks_fail()
+            self.advance()
+        self.assertEqual((len(self.decisions(CI)), self.merges), (2, []))
+        self.asked(CI)  # the limit holds: slow checks start no new cycle
+
+    def test_a_lookup_that_fails_for_an_hour_after_a_fix_asks_nothing_with_no_network(self):
+        ref = self.fail_checks()
+        self.slow_checks()
+        with mock.patch.object(ciwait, 'look_up', return_value=None), self.network_off():
+            for _ in range(ciwait.MAX_ERRORS + 2):
+                self.assertIsNone(self.advance())
+        self.assertEqual((self.decision(ref)['problem'], self.open_questions()), ('lookup', []))
+        self.checks_pass()
+        self.advance()
+        self.assertEqual((self.stage(), self.decisions(CI)), ('merge', [ref]))
+
     def test_try_the_decision_again_starts_no_model_for_checks_that_pass_now(self):
         ref = self.fail_checks()
         qid = self.model_gives_up(ref)
@@ -964,6 +1013,72 @@ class PushedElsewhere(EndCase):
         self.advance()
         self.merges_only(fix)
         self.assertEqual((self.states()['1'], len(self.decisions(MERGE))), ('done', 2))
+
+    def user_merges_on_the_host(self):
+        """The user resolves the conflict in the request and merges it there."""
+        self.user_pushes()
+        self.git(self.clone, 'push', '-q', 'origin', f"{self.branch}:{EPIC['branch']}")
+        self.merges.clear()
+
+    def assert_merged_with(self, decisions):
+        self.assertEqual((self.states()['1'], [m[1] for m in self.merges], len(self.publishes)),
+                         ('done', [self.old], 1))
+        self.assertEqual((len(self.decisions(MERGE)), self.open_questions()), (decisions, []))
+
+    def test_a_conflict_that_the_user_merged_on_the_host_ends_at_try_again(self):
+        self.advance()
+        self.conflicts['1'] = FILES
+        self.advance()
+        self.two_attempts(MERGE)
+        q = self.asked(MERGE)
+        self.commit('1', 'half.txt')  # a fix model left a commit that no publish took
+        self.user_merges_on_the_host()
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assert_merged_with(decisions=2)
+
+    def test_a_conflict_that_the_user_merged_on_the_host_starts_no_next_attempt(self):
+        self.advance()
+        self.conflicts['1'] = FILES
+        self.advance()
+        ref = self.newest(MERGE)
+        self.user_merges_on_the_host()
+        with mock.patch.object(conductpush, 'in_epic') as lookup:
+            self.advance()
+        lookup.assert_not_called()  # no Git command in each pass while the model runs
+        self.assertEqual(self.merges, [])
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'the push was refused'})
+        self.advance()
+        self.assert_merged_with(decisions=1)
+
+    def test_a_merge_of_the_model_that_stopped_after_its_push_goes_on(self):
+        self.advance()
+        self.conflicts['1'] = FILES
+        self.advance()
+        self.user_merges_on_the_host()  # the push of `design merge`; then a kill
+        flows.record_step(self.flow, '1', state='merging', merging_sha=self.old,
+                          drop=('conflicts', 'conflict_sha'))
+        self.model_ends(self.newest(MERGE), {'outcome': 'fixed', 'summary': 'merged it'})
+        self.advance()
+        self.assertEqual(self.merges[0][2], 'merging')
+        self.assert_merged_with(decisions=1)
+
+    def test_a_refused_merge_of_a_request_that_the_host_merged_asks(self):
+        def refused():
+            raise flows.FlowError('the checkout is on another branch')
+        self.advance()
+        self.conflicts['1'] = FILES
+        self.advance()
+        self.user_merges_on_the_host()
+        self.merge_results = [refused]
+        self.model_ends(self.newest(MERGE), {'outcome': 'fixed', 'summary': 'resolved it'})
+        self.advance()
+        self.answer(self.asked('merge'), TRY_AGAIN)
+        self.merges.clear()
+        self.advance()
+        self.advance()
+        self.assert_merged_with(decisions=1)
 
     def test_a_stopped_merge_goes_on_with_its_own_commit(self):
         self.advance()
