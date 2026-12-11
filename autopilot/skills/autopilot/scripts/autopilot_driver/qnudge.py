@@ -7,6 +7,9 @@ no model call. It sends one wake line to the flow's chat (wake.deliver) at the r
 at the deadline. At the deadline it first runs the queue sweep, so the recommended answer is
 taken even when the chat is idle.
 
+A flow that no chat watches has nobody who runs `question shown` (Story 14). The conductor calls
+`unwatched` on each pass: it starts the timer of the head, so the flow goes on with no chat.
+
 This module imports `questions`, so `questions` cannot import it.
 """
 import os
@@ -18,6 +21,7 @@ from . import common, qshow, questions, timing
 from .common import now, read_json, write_json
 from .flows import DONE, FlowError, flow_questions, load_flow, run_flow_command, watcher_state
 from .wake import deliver, notify, own_agent, own_tab, wake_mode
+from .watch import queue_lock
 
 POLL_S = float(os.environ.get('AUTOPILOT_NUDGE_POLL_S', 5))  # how often the nudge looks
 
@@ -69,6 +73,32 @@ def cmd_question_shown(args):
             out['nudge'] = launch(out['flow'], out['qid'])
         return out
     run_flow_command(show)
+
+
+def unwatched(flow, by='driver'):
+    """The timer of the head question of a flow that no chat watches; the conductor calls it on
+    each pass of an active flow.
+
+    A chat starts the timer of the head with `question shown`. With no live `flow next` and no
+    watch that ended less than the watch gap ago, nobody does. Then this call runs the sweep (a
+    shown head past its deadline takes its recommendation) and starts the timer of the head that
+    is not shown (`shown_by`). A head with no recommendation never expires: it waits for the user.
+    A chat that comes later shows the same head with the time that is left. Returns the qid whose
+    timer started now, else None. A busy queue lock: the next pass tries again.
+    """
+    watcher = watcher_state(flow)
+    if watcher['watched'] or watcher['between_watches']:
+        return None
+    try:
+        with queue_lock(flow, wait=0):
+            head = questions.head_of(questions.sweep(flow))
+            if head is None or head.get('shown') or qshow.never_expires(head):
+                return None
+            head['shown_by'] = by
+            questions.show(head)
+            return head['qid']
+    except common.LockTimeout:
+        return None
 
 
 def chat_knows(flow, q):

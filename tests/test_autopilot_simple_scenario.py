@@ -1,5 +1,6 @@
-"""The scenario of Story 15: a SIMPLE flow goes from `flow start` to its pull request on the driver,
-with no subagent and no chat.
+"""The scenario of Stories 15 and 14: a SIMPLE flow goes from `flow start` to its pull request on
+the driver, with no subagent and no chat. The driver runs the steps by default (Story 14): no test
+writes the key `driver_steps`, only the class `KeyOff` writes `off`.
 
 Each step is a real driver command or a real process: `AP flow start` starts the detached conductor
 (`AUTOPILOT_LAUNCH_METHOD=popen`), and the conductor starts the plan session, the decision models
@@ -8,14 +9,21 @@ with `AP question answer`. The repository, its bare remote and the worktrees are
 these programs are fakes:
 
     ralphex   `--plan` asks one planner question, shows a draft and writes the plan. A run makes its
-              branch, does each task, archives the plan and commits. FAKE_VERSION is its version
-    claude    the decision model: it answers the planner question, or adds a task for `Revise the
-              plan`, as its job file says
+              branch, does each task, archives the plan and commits. FAKE_VERSION is its version.
+              With FAKE_REPLY a run first asks for free text (a prompt with no safe answer) and
+              writes the answer into that file
+    claude    the decision model: it answers the planner question (choice 2) of a plan or design
+              session, or adds a task for `Revise the plan`, as its job file says
     gh        keeps the requests in a file (test_autopilot_steps)
     ssh       serves the bare remote for `git@github.com:o/r.git` (the fixture EpicRepo)
 
 Note: no program of this computer with the name gh, glab, claude, codex or agrouter is on the PATH
 of these tests (`tool_path`, `autopilot_route.path_without_router`).
+
+The class `NoChat` is a chat that never calls `flow next` (Story 14): the conductor starts the
+timer of each question, so each recommendation comes at its time, and a question with no
+recommendation waits for the test. The epic flow has the same tests in
+test_autopilot_epic_scenario, on the helpers of `ScenarioCase`.
 
 The kills are in test_autopilot_conductor_simple_kill. It starts real processes and makes real
 repositories, so the file is in INTEGRATION of scripts/run_tests.py.
@@ -45,6 +53,8 @@ from test_autopilot_e2e import EndToEnd  # noqa: E402  (it has no test of its ow
 from test_autopilot_flows import DRIVER, git  # noqa: E402
 
 WAIT_S = 90  # for one step of the flow: a busy machine needs time for its processes
+TIMER_S = 2  # the time of each question in the tests with no chat
+REPLY = 'go on with the cache'  # the answer of the user to the run prompt with no safe answer
 TASK = 'add caching'
 WISH = 'Add a guide for the cache'
 NEW, OLD = 'v1.7.0-windows.8', 'v1.7.0-windows.4'  # with and without the design step
@@ -110,6 +120,9 @@ branch = args[args.index('--branch') + 1]
 if git('branch', '--show-current').strip() != branch:
     git('checkout', '-q', '-b', branch)
 out('--- task iteration 1 ---')
+if os.environ.get('FAKE_REPLY'):  # a prompt with no safe answer: only the user can answer it
+    out('Enter your answer: ', end='')
+    Path(os.environ['FAKE_REPLY']).write_text(sys.stdin.readline().strip(), encoding='utf-8')
 Path('src').mkdir(exist_ok=True)
 Path('src/cache.py').write_text('cache = {{}}\\n')
 done = Path({ARCHIVED!r})
@@ -139,7 +152,7 @@ job = Path(path).read_text(encoding='utf-8')
 [event] = find('^- event: (.+)$', job)
 with open(os.environ['FAKE_MODEL_CALLS'], 'a', encoding='utf-8') as calls:
     calls.write(json.dumps({{'event': event, 'cwd': os.getcwd(), 'job': job}}) + '\\n')
-if event == 'plan-prompt':
+if event in ('plan-prompt', 'design-prompt'):  # the planner question of a session
     [session], [prompt] = find('^- session: (.+)$', job), find('^- prompt: (.+)$', job)
     driver = find('^- `"(.+?)" "(.+?)" answer`$', job)
     subprocess.run([*driver, 'answer', session, '--prompt', prompt, '--choice', '2', '--by',
@@ -156,8 +169,11 @@ Path(result).write_text(json.dumps({{'outcome': outcome, 'summary': 'done'}}), e
 
 
 class ScenarioCase(EndToEnd):
-    """The repository of EndToEnd (bare remote, fake ssh and gh), `driver_steps = on` and the fake
-    programs of this file."""
+    """The repository of EndToEnd (bare remote, fake ssh and gh), no key `driver_steps` (the driver
+    runs the steps by default) and the fake programs `runner` and `model`."""
+
+    runner, model = RUNNER, MODEL
+    wait_s = WAIT_S  # for one step of the flow
 
     def setUp(self):
         path = autopilot_route.path_without_router(tool_path())
@@ -166,15 +182,14 @@ class ScenarioCase(EndToEnd):
         self.addCleanup(patcher.stop)
         super().setUp()
         base = Path(self.tmp.name)
-        Path(self.env['AUTOPILOT_CLI']).write_text(f'#!{sys.executable}\n' + RUNNER,
+        Path(self.env['AUTOPILOT_CLI']).write_text(f'#!{sys.executable}\n' + self.runner,
                                                    encoding='utf-8')
-        python_tool(base / 'model-clis' / 'claude', MODEL)
+        python_tool(base / 'model-clis' / 'claude', self.model)
         self.runs_file, self.model_calls = base / 'runs.jsonl', base / 'model.jsonl'
         self.env.update(FAKE_VERSION=NEW, FAKE_RUNS=str(self.runs_file),
                         FAKE_MODEL_CALLS=str(self.model_calls), AUTOPILOT_CONDUCT_POLL_S='0.1',
                         FAKE_PR_STATE=str(base / 'prs.json'))
         del self.env[conductend.SWITCH]  # the publish is on
-        self.config('driver_steps = on\n')
         for name in ('gh', 'claude', 'codex'):  # a real one costs money or writes to GitHub
             found = Path(shutil.which(name, path=self.env['PATH']))
             self.assertTrue(found.is_relative_to(base), name)
@@ -187,9 +202,9 @@ class ScenarioCase(EndToEnd):
 
     # the processes ------------------------------------------------------------------------------
 
-    def begin(self, *args):
-        """`AP flow start` of the simple flow: the conductor runs when the command ends."""
-        out = self.ap('flow', 'start', '--kind', 'simple', '--task', TASK, *args)
+    def begin(self, *args, kind='simple', task=TASK):
+        """`AP flow start` of the flow: the conductor runs when the command ends."""
+        out = self.ap('flow', 'start', '--kind', kind, '--task', task, *args)
         self.flow, self.pid = out['flow'], out['conductor']['pid']
         self.assertEqual((out['conductor']['by'], out['conductor']['method']),
                          ('flow-start', 'popen'))
@@ -213,7 +228,7 @@ class ScenarioCase(EndToEnd):
         if self.record().get('state') not in conductrec.FINAL:
             kill.stop_pid(self.pid)  # first: a live conductor can start one more session
         kill.stop_sessions(self.state)
-        end = time.monotonic() + WAIT_S
+        end = time.monotonic() + self.wait_s
         while not all(common.owner_gone(*owner) for owner in self.owners() if owner[0]):
             if time.monotonic() > end:
                 self.fail('a process of the flow did not end')
@@ -225,7 +240,7 @@ class ScenarioCase(EndToEnd):
 
     def wait_for(self, test, what, ending=False):
         """The value of test() as soon as it has one. ending: the record can be final already."""
-        end = time.monotonic() + WAIT_S
+        end = time.monotonic() + self.wait_s
         while time.monotonic() < end:
             # before the test: the conductor can make the value and end between the two
             ended = not ending and self.record().get('state') in conductrec.FINAL
@@ -235,7 +250,7 @@ class ScenarioCase(EndToEnd):
             if ended:
                 self.fail(f'the conductor ended before {what}:\n{self.output()}')
             time.sleep(0.1)
-        self.fail(f'no {what} in {WAIT_S} s: {self.record()}\n{self.output()}')
+        self.fail(f'no {what} in {self.wait_s} s: {self.record()}\n{self.output()}')
 
     def ended(self):
         """Wait for the end of the conductor process; the result line that it prints last."""
@@ -334,11 +349,46 @@ class ScenarioCase(EndToEnd):
         self.assertEqual(rows, ['| 1 | the store | done |', '| 2 | the guide | done |'][:tasks])
         self.assertEqual((info['publish']['pr'], self.story()['published']['pr']),
                          ('https://github.com/o/r/pull/11',) * 2)
+        self.assert_no_worker()
+
+    def assert_no_worker(self):
+        """Nobody but the driver worked on the done flow (Story 14): `flow recover` has no item,
+        and `flow next` ends with `FLOW done` and has no line about a worker or a lost session."""
+        self.assertEqual(self.flow_json(self.flow)['state'], flows.DONE)
+        self.assertEqual(self.ap('flow', 'recover', '--flow', self.flow, '--json')['items'], [])
         res = subprocess.run([sys.executable, str(DRIVER), 'flow', 'next', '--flow', self.flow,
                               '--timeout', '5'], cwd=self.repo, env=self.env, capture_output=True,
                              text=True, encoding='utf-8', timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip().splitlines()[-1], flowtext.FLOW_DONE)
+        for mark in ('WORKER NEEDED', 'NO WORKER', 'QUIET WORKER', 'LOST'):
+            self.assertNotIn(mark, res.stdout)
+
+    def unwatched_answers(self, *texts):
+        """The chat never called `flow next`: the questions with these texts took their
+        recommendation (`by auto`) at the time that the conductor started (`shown_by: driver`)."""
+        self.assertFalse((common.flow_dir(self.flow) / 'watcher.json').exists())
+        for text in texts:
+            for q in self.asked(text):
+                with self.subTest(question=text, qid=q['qid']):
+                    self.assertEqual((q['state'], q['shown_by'], q['answer']['by']),
+                                     ('answered', 'driver', 'auto'))
+                    self.assertIn('took the recommended option', q['answer']['reason'])
+
+    def free_text(self, waits=None):
+        """The question of the run prompt with no safe answer, as soon as it is in the queue. It
+        has no recommendation, so it still waits after more than the time of each other one. Then
+        waits() checks what waits with it, and the user answers it."""
+        q = self.wait_for(lambda: [x for x in flows.flow_questions(self.flow)
+                                   if x['decision'] == 'runtime'], 'the run question')[0]
+        self.assertIsNone(q['recommend'])
+        time.sleep(3 * TIMER_S)
+        self.assertEqual(self.asked(q['question'])[0]['state'], 'open')
+        self.assertNotIn(self.record().get('state'), conductrec.FINAL)
+        if waits:
+            waits()
+        self.answer(q, '--text', REPLY)
+        return q
 
 
 class ToTheRequest(ScenarioCase):
@@ -398,7 +448,7 @@ class ToTheRequest(ScenarioCase):
         self.assertEqual((self.runs()[0], self.decisions()), ([], []))  # no plan session, no model
 
     def test_decide_0_runs_with_no_question(self):
-        self.config('driver_steps = on\n\n[timeouts]\ndecide = 0\n')
+        self.config('[timeouts]\ndecide = 0\n')
         self.given()
         self.assert_published('worktree')
         self.assertEqual((flows.flow_questions(self.flow), self.decisions()), ([], []))
@@ -443,22 +493,42 @@ class BeforeTheRun(ScenarioCase):
                          (([], []), [], None))
 
 
+class NoChat(ScenarioCase):
+    """Story 14: a chat that never calls `flow next` and never answers. The conductor starts the
+    timer of each question; the flow takes each recommendation at its time and ends. The run
+    prompt with no safe answer has no recommendation: it waits until the test answers it."""
+
+    def test_each_recommendation_comes_at_its_time_and_free_text_waits(self):
+        reply = Path(self.tmp.name) / 'reply.txt'
+        self.env.update(AUTOPILOT_TIMEOUTS=f'draft={TIMER_S}s,decide={TIMER_S}s',
+                        FAKE_REPLY=str(reply))
+        self.begin()
+        q = self.free_text()  # the draft and the implement question came before the run
+        self.unwatched_answers('Accept the plan draft?', simpleexplain.QUESTION)
+        self.assert_published('worktree')  # its `flow next` is the first watch of the flow
+        self.assertEqual(reply.read_text(encoding='utf-8'), REPLY)
+        self.assertEqual([x['question'] for x in flows.flow_questions(self.flow)],
+                         ['Accept the plan draft?', simpleexplain.QUESTION, q['question']])
+        [run] = self.asked(q['question'])
+        self.assertEqual((run['answer']['by'], run['answer']['text']), ('user', REPLY))
+        self.assertEqual(self.decisions(), [('plan-prompt', 'settled', 'answered', ['rule'])])
+
+
 class KeyOff(ScenarioCase):
-    """With `driver_steps` off nothing changes: a chat worker runs the flow."""
+    """With `driver_steps = off` (the switch of the tests of the old worker path) nothing changes:
+    a chat worker runs the flow."""
 
     def test_no_conductor_starts_and_flow_next_serves_the_worker(self):
-        for config in ('', 'driver_steps = off\n'):
-            with self.subTest(config=config):
-                self.config(config)
-                out = self.ap('flow', 'start', '--kind', 'simple', '--task', TASK)
-                self.flow = out['flow']
-                self.assertEqual((out['stage'], 'conductor' in out), ('plan', False))
-                self.worker_path()
-                folder = common.flow_dir(self.flow)
-                self.assertEqual([name for name in ('conductor.json', conductlaunch.FOLDER)
-                                  if (folder / name).exists()], [])
-                self.assertEqual(self.ap('flow', 'conduct', '--flow', self.flow), {
-                    'flow': self.flow, 'conductor': 'idle', 'reason': 'driver_steps is off'})
+        self.config('driver_steps = off\n')
+        out = self.ap('flow', 'start', '--kind', 'simple', '--task', TASK)
+        self.flow = out['flow']
+        self.assertEqual((out['stage'], 'conductor' in out), ('plan', False))
+        self.worker_path()
+        folder = common.flow_dir(self.flow)
+        self.assertEqual([name for name in ('conductor.json', conductlaunch.FOLDER)
+                          if (folder / name).exists()], [])
+        self.assertEqual(self.ap('flow', 'conduct', '--flow', self.flow), {
+            'flow': self.flow, 'conductor': 'idle', 'reason': 'driver_steps is off'})
         self.assertEqual(self.runs(), ([], []))
 
     def worker_path(self):

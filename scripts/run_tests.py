@@ -41,6 +41,8 @@ INTEGRATION = (
     'test_autopilot_decision_kill',  # starts real supervisors and kills them
     'test_autopilot_designmove',  # a real Git repository for each test
     'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh
+    # an epic from a task to its pull request: a real conductor, fake runner, bare remote, fake gh
+    'test_autopilot_epic_scenario',
     'test_autopilot_flowcmd',  # the fake runner and live sessions: flow stop, the inline loop
     'test_autopilot_flowwatch',  # a lease that threads renew and processes that wait for it
     'test_autopilot_kill',  # kills supervisors and runners at work, then recovers them

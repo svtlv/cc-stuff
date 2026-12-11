@@ -202,7 +202,8 @@ its part, and put the step in the report.
 ## Relay a Question
 
 The queue serves one question at a time. Only the head (the oldest open
-question) has a running timer, and it starts at `question shown`. Every
+question) has a running timer, and it starts at `question shown`. When no
+chat watches the flow, the conductor starts it, so the flow goes on. Every
 queue question is timed, so follow "Showing a Question" in `hosts.md`: plain
 text, a push notification, the text as the last part, and the turn ends.
 

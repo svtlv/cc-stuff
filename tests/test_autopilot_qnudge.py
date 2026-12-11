@@ -20,7 +20,7 @@ sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, flowwatch, qnudge, qshow, questions, timing, wake)
+    common, flows, flowwatch, qnudge, qshow, questions, timing, wake, watch)
 from test_autopilot_flowwatch import TAB, Clocked, dead_pid  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -346,6 +346,64 @@ class Silence(NudgeBase):
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stdout(io.StringIO()):
                 qnudge.cmd_nudge(args)
+
+
+class Unwatched(Clocked):
+    """Story 14: a flow that no chat watches goes on. On each pass the conductor runs
+    `qnudge.unwatched`: a head with a recommendation takes it at its time, a head with no
+    recommendation waits for the user."""
+
+    def watcher(self, **lease):
+        """The flow watcher lease of `flow next` (flows/<flow>/watcher.json)."""
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', lease)
+
+    def stored(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+    def test_with_no_chat_the_driver_starts_the_timer_of_each_head(self):
+        first = self.add(recommend=2)
+        free = self.add('What else?', options=None, recommend=None, decision='question')
+        self.assertEqual(qnudge.unwatched(self.flow), first)
+        q = self.stored(first)
+        self.assertEqual((q['shown'], q['shown_by'], q['deadline']),
+                         (self.clock, 'driver', self.clock + 600))
+        self.assertIsNone(qnudge.unwatched(self.flow))  # its timer runs: nothing to start
+        self.clock += 599
+        self.assertEqual(self.stored(first)['state'], 'open')
+        self.clock += 2
+        self.assertIsNone(qnudge.unwatched(self.flow))  # the sweep takes the recommendation
+        got = self.stored(first)
+        self.assertEqual((got['state'], got['answer']['by'], got['answer']['summary']),
+                         ('answered', 'auto', 'Files'))
+        self.clock += 30 * 24 * 3600
+        self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertEqual((self.stored(free)['state'], self.stored(free)['shown']), ('open', None))
+        questions.answer(free, text='nothing', by='user')
+        self.assertEqual(self.stored(free)['state'], 'answered')
+
+    def test_a_chat_that_watches_shows_the_head_itself(self):
+        qid = self.add()
+        self.watcher(pid=os.getpid(), owner='chat-1')  # a live `flow next`
+        self.assertIsNone(qnudge.unwatched(self.flow))
+        self.watcher(pid=None, ended=self.clock)  # between two watches of the chat
+        self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIsNone(self.stored(qid)['shown'])
+        self.watcher(pid=None, ended=self.clock - common.WATCH_GAP_S - 5)  # the chat is gone
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        # a chat that comes later shows the same head with the time that is left
+        self.clock += 100
+        again = questions.shown(qid)
+        self.assertEqual((again['already_shown'], again['auto_answer_in_s']), (True, 500))
+
+    def test_the_time_of_question_extend_wins_and_a_busy_lock_waits(self):
+        qid = self.add()
+        questions.extend(qid, by='30m')
+        with watch.queue_lock(self.flow):  # a queue command holds the lock: the next pass
+            self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIsNone(self.stored(qid)['shown'])
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        [view] = questions.list_questions(self.flow)['questions']
+        self.assertEqual(view['auto_answer_in_s'], 1800)
 
 
 class RealProcess(FlowRepo):

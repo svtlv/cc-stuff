@@ -131,7 +131,8 @@ question add ─► queued ─► head (the oldest open question) ─► questio
                      no reply ─► the recommendation (by auto) ◄───┘ at the deadline
 ```
 **Note:** only the head has a running timer, and it starts when the
-orchestrator shows it. No queued question expires before the user saw it.
+orchestrator shows it. While a chat watches the flow, no queued question
+expires before the user saw it.
 
 - The response time is the `--decision` key of `question add`: `triage`
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
@@ -149,9 +150,12 @@ orchestrator shows it. No queued question expires before the user saw it.
   recommendation, else the safe fallback, and logs it `by auto` with
   `safety deadline, no question add`. Free text without a recommendation
   gets no answer: the prompt stays open and still needs input.
-- A head that is not shown never expires. A shown head that comes back to
-  a new chat (`REPLAY`) keeps its deadline. A shown head with no reply comes
-  back once as `REPOST` ("Reminders" below).
+- A head that is not shown never expires while a chat watches the flow.
+  When no chat watches (no live `flow next`, and no watch ended in the last
+  3 min), the conductor starts the timer of the head at its next pass. A
+  head with no recommendation still waits for the user. A shown head that
+  comes back to a new chat (`REPLAY`) keeps its deadline. A shown head with
+  no reply comes back once as `REPOST` ("Reminders" below).
 - `question extend <qid> --by 30m` gives more time; `--never` turns the
   auto-answer off.
 

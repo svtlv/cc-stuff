@@ -1,15 +1,15 @@
 """The question queue of a flow: workers add questions, the orchestrator shows and answers them.
 
-One file per question: <state>/flows/<flow>/questions/q<N>.json. The queue is FIFO: the
-oldest open question is the head, and only the head has a running timer. The timer starts
-when the orchestrator runs `question shown` after it showed the question, so no question
-expires before the user saw it. Every queue call holds the queue lock and first checks the
-queue (sweep): a session question whose prompt is gone becomes stale, and a shown head past
-its deadline takes its recommendation (by auto). With `[timeouts] decide = 0` an implement
-question is not asked: it takes its recommendation at once. An answer goes through its
-journal (delivery.py), so a kill never loses it and never delivers it twice. A question of a
-lost session stays open until the resumed runner asks again (delivery.open_prompt_of); an
-answer in this gap is kept, and the question is not the head any more.
+One file per question: <state>/flows/<flow>/questions/q<N>.json. The queue is FIFO: the oldest open
+question is the head, and only the head has a running timer. The timer starts when the orchestrator
+runs `question shown` after it showed the question, so no question expires before the user saw it
+(`qnudge.unwatched` starts it when no chat watches). Every queue call holds the queue lock and
+first checks the queue (sweep): a session question whose prompt is gone becomes stale, and a shown
+head past its deadline takes its recommendation (by auto). With `[timeouts] decide = 0` an
+implement question is not asked: it takes its recommendation at once. An answer goes through its
+journal (delivery.py), so a kill never loses it and never delivers it twice. A question of a lost
+session stays open until the resumed runner asks again (delivery.open_prompt_of); an answer in this
+gap is kept, and the question is not the head any more.
 """
 import os
 import re
@@ -409,12 +409,16 @@ def shown(qid):
                                 '(one question at a time)')
         again = bool(q.get('shown'))
         if not again:
-            q['shown'] = now()
-            custom = q.get('extended_s') is not None
-            start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
-            save(q)
+            show(q)
         v = view(q, questions)
         return dict(v, already_shown=again, text=qshow.plain_form(v, v['default_in_s']))
+
+
+def show(q):
+    """Mark q shown now and start its timer (hold the queue lock); `question extend` gives it."""
+    q['shown'], custom = now(), q.get('extended_s') is not None
+    start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
+    save(q)
 
 
 def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
