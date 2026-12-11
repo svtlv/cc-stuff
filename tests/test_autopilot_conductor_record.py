@@ -398,7 +398,7 @@ class ChangeProgress(TempCase):
         out = conductrec.update_change(FLOW, '1', batch=['c1'], phase='stopping', session='r1')
         self.assertEqual(out, {'wanted': ['c1', 'c2'], 'batch': ['c1'], 'phase': 'stopping',
                                'session': 'r1', 'done': [], 'refs': {'c1': 'flow.d1'},
-                               'answered': {}})
+                               'last': None, 'answered': {}})
         rec = conductrec.read(FLOW)
         self.assertEqual(rec['changes']['1'], out)
         self.assertEqual(conductrec.change(rec, '2')['wanted'], ['c2'])

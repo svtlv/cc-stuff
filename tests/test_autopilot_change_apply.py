@@ -197,6 +197,20 @@ class Refusals(RouteCase):
         self.route()
         self.assertEqual(self.lines(), [(cid, None, 'refused', 'flow-stopping')])
 
+    def test_a_story_that_merges_in_the_last_pass_refuses_its_change(self):
+        conductrec.update(self.flow, step='stories')
+        cid, conduct = self.add('1'), conductstory.advance
+        self.step_state('1', 'planning')
+        self.step_state('2', 'failed')
+        self.step_state('3', 'failed')
+
+        def merge(*args):
+            self.step_state('1', 'done')
+            return conduct(*args)
+        with mock.patch.object(conductstory, 'advance', merge):
+            self.assertEqual(self.step()['conductor'], 'done')
+        self.assertEqual(self.lines(), [(cid, '1', 'refused', 'story-merged')])
+
     def test_a_stopped_or_done_flow_applies_nothing(self):
         self.add('1')
         self.add()
@@ -359,6 +373,16 @@ class Sessions(RouteCase):
         self.resume(run, 'run')  # the newest session of the chain counts
         self.assertEqual(self.path(), RUN)
 
+    def test_a_ready_plan_whose_session_is_in_flow_json_is_no_run(self):
+        self.add('1')
+        self.advance()
+        self.advance()
+        self.end_plan('1')
+        self.advance()  # the plan check
+        # `AP resume` of a plan session writes the new session into the story of flow.json
+        flows.record_step(self.flow, '1', session=self.story('1')['plan_session'])
+        self.assertEqual((self.states()['1'], self.path()), ('planning', PLAN_READY))
+
     def test_a_run_that_the_user_stopped_waits_for_the_resume(self):
         run = self.to_run('1')
         self.add('1')
@@ -519,6 +543,27 @@ class StoryText(RouteCase):
 
     def test_a_blocked_story_that_is_queued_again(self):
         self.queued_again('blocked')
+
+    def test_a_story_that_is_queued_again_after_the_conductor_ended(self):
+        self.passes()
+        cid = self.add('1')
+        for sid in ('1', '3'):
+            flows.set_step(self.flow, sid, 'failed', reason='by hand')
+        flows.set_step(self.flow, '2', 'blocked', reason='it needs story 1')
+        self.assertEqual(self.step()['conductor'], 'done')
+        self.assertEqual(self.lines(), [])  # no conductor, and the story can come back
+        flows.set_step(self.flow, '1', 'queued', reason='a retry of the user')
+        made = steps.open_step(self.flow, '1')
+        with decide.in_folder(made['worktree']):
+            plancmd.start_plan(self.flow, '1')  # `AP plan --step 1` of the user
+        self.assertEqual(self.prompts[-1], ('1', f'{self.brief("1")} {self.block(cid)}'))
+        self.assertEqual(self.lines(), [(cid, '1', 'applied', None)])
+
+    def test_a_plan_by_hand_takes_no_change_from_a_conductor_at_work(self):
+        self.passes()
+        cid = self.add('1')
+        changes.take_open(self.flow, '1')
+        self.assertEqual((self.lines(), changes.view(self.flow, cid)['state']), ([], 'recorded'))
 
     def test_a_change_that_the_old_plan_got_as_a_task_is_in_the_new_plan(self):
         self.passes()
@@ -778,6 +823,15 @@ class PlanSession(DraftTests, RouteCase):
                 if delivered:  # the user answers the draft of the resumed session
                     questions.answer(self.drafts()[-1]['qid'], action='revise', text='Shorter')
                     self.sup.process_inbox()
+                    continue
+                self.sup.process_inbox()  # the receipt is in the log of the resumed session
+                self.passes()
+                self.assertEqual((self.got(), self.change_lines()[-1:]),
+                                 ([self.feedback(cid)], self.applied(cid)))
+                asked = len(self.drafts())
+                self.draft('# The next draft')
+                self.passes()
+                self.assertEqual((len(self.sends()), len(self.drafts())), (0, asked + 1))
 
     def test_a_stopping_flow_posts_no_answer(self):
         self.new()

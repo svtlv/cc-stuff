@@ -20,19 +20,23 @@ Rules:
 - The resume is found before it is made: a newer session of the chain (`guard.newest`) means that
   the run resumed, also by hand. An open journal of a resume (`half_resumed`) is no such proof: its
   supervisor may not run. `resume_session` finishes it with the same session, so there is one run.
+- A stop of the user wins (`user_stopped`), also one that comes while the run is stopped for the
+  batch: no resume then. The changes of the plan are `resume-failed`, and the user resumes the run.
 - The resume starts the same command in the same folder for the same flow and story. Before it,
   `changed_inputs` compares the plan, the folder, the flags, the executor and its command. The plan
   content and HEAD changed on purpose. This costs no session resume: a stop after a task leaves no
   interrupted step. Nothing here makes a commit, a fetch, a pull, a rebase or a merge.
 - `control.resume_session` changes the folder of the process, and the conductor does not move: the
   call runs in `decide.in_folder`.
+- A batch that ends before its last step ends its decisions too (`end_decisions`): a model that goes
+  on would edit the plan of a run at work, and the user would answer a question of nobody.
 - A refusal keeps the commit of the change, because the plan has the task already: the run that the
   user resumes does it. Ticked work with no commit is `uncommitted`, each other one
   `resume-failed`. A busy lock or a flow that stops refuses nothing: the next pass looks again.
 
 Layer: it imports `changes`, `common`, `conductheal`, `conductprompt`, `conductrec`, `control`,
-`decide`, `decidejob`, `guard`, `journal`, `resumematch`, `sessions` and `uncommitted`. Only
-`changerun` imports it.
+`decide`, `decidejob`, `flows`, `guard`, `journal`, `questions`, `resumematch`, `sessions` and
+`uncommitted`. Only `changerun` imports it.
 """
 import contextlib
 import io
@@ -41,8 +45,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    changes, common, conductheal, conductprompt, conductrec, control, decide, decidejob, guard,
-    journal, resumematch, sessions, uncommitted)
+    changes, common, conductheal, conductprompt, conductrec, control, decide, decidejob, flows,
+    guard, journal, questions, resumematch, sessions, uncommitted)
 
 PHASES = ('committed', 'resuming')  # the phases of a batch that this module handles
 # the resume did not start the run (ValueError: a runner config that nobody can read)
@@ -52,34 +56,62 @@ CRASH_POINTS = ('change.resumed',)  # test-only: the run resumed, and no line sa
 
 
 def resume_run(flow, sid, step, story, entry, left, work):
-    """One step of the phases `committed` and `resuming`; True: the batch ended. left: the open
-    changes of the story. work: its plan (`changerun.Work`), or None when that is gone."""
+    """One step of the phases `committed` and `resuming`. left: the open changes of the story.
+    work: its plan (`changerun.Work`), or None when that is gone."""
     old = entry['session']
     if half_resumed(old) or guard.newest(old) == old:
         if decide.flow_quiet(flow):  # a start would open a `done` flow again
-            return False
+            return
+        if not half_resumed(old) and user_stopped(old):
+            refuse(flow, sid, entry, left, 'resume-failed', 'the user stopped the run')
+            return
         conductrec.update_change(flow, sid, phase='resuming')
         try:
             reason, problem = start(old, step, story, work)
         except BUSY:
-            return False
+            return
         if reason and decide.flow_quiet(flow):  # a flow that stops refuses each start
-            return False
+            return
         if reason:
             refuse(flow, sid, entry, left, reason, problem)
-            return True
+            return
         common.crash_point('change.resumed')
     applied(flow, sid, entry, left)
     release(flow, sid)
     conductprompt.note(flow, f'the run {guard.newest(old)} of story {sid} goes on after its change '
                              'requests', f'it resumes the run {old}')
-    return True
+
+
+def user_stopped(session):
+    """True when the last stop in the log of the session is not the one of a batch."""
+    stops = [d for d in common.read_jsonl(conductprompt.session_folder(session) / 'decisions.jsonl')
+             if str(d.get('text')).startswith(('stop after', 'stop:'))]
+    return bool(stops) and stops[-1].get('by') != 'autopilot'
 
 
 def release(flow, sid):
-    """End the batch: the stages of the story go on (`changeapply.owns`). `refs` stays, so the next
+    """End the batch: the stages of the story go on (`changeapply.owns`). `last` stays, so the next
     decision of the same plan is not taken for one of these."""
     conductrec.update_change(flow, sid, batch=[], phase=None, session=None, done=[])
+
+
+def end_decisions(flow, sid, refs):
+    """Stop the model of each decision of refs and cancel its open questions: the batch ends, and
+    nobody follows it any more. False when a model may still run: the caller tries again."""
+    why = f'the change requests of story {sid} left its plan'
+    for ref in refs:
+        rec = decide.view(decide.read_record(*decide.parse_ref(ref)))
+        if not conductheal.stop_old(flow, sid, rec['session'], why):
+            return False
+        questions.cancel(flow, why, sender=f'decision-{ref}')  # a question of the model
+        cancel_question(flow, rec['driver_question'], why)
+    return True
+
+
+def cancel_question(flow, qid, why):
+    q = conductprompt.find_question(flow, qid)
+    if q is not None and flows.unanswered(q):
+        questions.cancel(flow, why, qid=qid)
 
 
 def in_plan(entry, left):
@@ -136,8 +168,10 @@ def start(session, step, story, work):
         raise
     except FAILED as exc:
         problem = conductprompt.problem_of(exc, out.getvalue())
-        if decidejob.secret_in(problem, decidejob.known_secrets(meta['repo'])):
-            problem = f'AP resume {session} shows the error'  # it can name a flag of the runner
+        if decidejob.secret_in(f'{out.getvalue()}\n{problem}',
+                               decidejob.known_secrets(meta['repo'])):
+            # it can name a flag of the runner: not in the flow log, and not in conductor.log
+            problem, out = f'AP resume {session} shows the error', io.StringIO()
         return 'uncommitted' if uncommitted.resume_block(meta) else 'resume-failed', problem
     finally:
         sys.stdout.write(out.getvalue())

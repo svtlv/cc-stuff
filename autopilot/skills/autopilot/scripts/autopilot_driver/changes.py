@@ -310,6 +310,16 @@ def fitting(found):
     return found[:count]
 
 
+def take_open(flow, sid):
+    """A new plan of the story sid starts, and no conductor is at work: each story ended, and the
+    user queued this one again. Nothing else applies its open changes, so this plan gets them:
+    mark them applied before `story_block`."""
+    left, info = pending(flow, sid), flows.load_flow(flow)
+    if left and conductrec.pending(flow, flowdone.flow_finished(info), info) is None:
+        for found in left:
+            mark(flow, found['id'], 'applied', sid)
+
+
 def story_block(flow, sid):
     """The block for the text of a new plan of the story sid, or '' with no change.
 

@@ -21,23 +21,27 @@ again goes on at the same change.
 
 Rules:
 - Each effect is found before it is made. The stop: the state, the inbox and the log of the session
-  (`stop_sent`). The decision: its ref in `refs`, else the newest one of the same plan after each
-  other ref (all changes of a story share one subject). The commit: its message (`made_before`).
+  (`stop_sent`). The decision: its ref in `refs`, else the newest one of the same plan after `last`
+  (all changes of a story share one subject). The commit: its message (`made_before`).
 - A stop that somebody else queued is the stop of the user: no batch starts, and the conductor asks
-  its `run-stopped` question. A run that the user stops at once ends the batch too. A change that
-  ends a batch this way stays open for the run that the user resumes.
+  its `run-stopped` question. A run that the user stops at once, or after its task, ends the batch
+  too. A change that ends a batch this way stays open for the run that the user resumes.
 - The run ended first: `run-finished`. A run that fails belongs to `conductfail`, and the change
   goes to the run that replaces it.
 - Somebody resumed or started the run in the middle of the revision: the copies are old, so the
-  batch ends (`start_over`). The run has the committed changes, and a new batch takes the others.
+  batch and its decision end (`start_over`). The run has the committed changes, and a new batch
+  takes the others.
 - A prompt of the runner gets its queue question here too (`conductprompt.ask_run`): the batch owns
   the story, so `conductstory` does not see it.
 - Ticked work with no commit refuses the change (`uncommitted`) before any model starts: the commit
-  of the plan would hide that work from the check of `resume`.
+  of the plan would hide that work from the check of `resume`. No copy comes back then: one of an
+  earlier stop would remove the ticks of the run.
 - The copy of the plan (`copy_of`) is in the flow folder and in the state mirror. The conductor
   compares the revised plan with it (`problem_of`): a finished task that is gone or open again, or
-  a checked box that is gone, is `lost-work`. Both box rules count (`uncommitted.finished_tasks`),
-  since the runner version is not known. Each refusal puts the copy back.
+  a checked box that is gone, is `lost-work`, and so is an open box that the model checks with no
+  `Skipped:` note: the runner would not do it. Both box rules count (`uncommitted.finished_tasks`),
+  since the runner version is not known. Each refusal puts the copy back; with no copy, the plan of
+  the last commit comes back (`restore`).
 - The model asked: its queue question waits, and the answer starts one more decision that applies
   it. A second question, no answer or the answer `Drop the change` refuses the change.
 - `gave-up` cancels the driver question of the decision and refuses the change: the run goes on,
@@ -48,8 +52,7 @@ Rules:
 
 Layer: it imports `changeresume`, `changes`, `common`, `conductheal`, `conductprompt`,
 `conductrec`, `control`, `decide`, `decidecheck`, `decidejob`, `designmove`, `flows`, `guard`,
-`plancheck`, `questions`, `uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply`
-imports it.
+`plancheck`, `uncommitted`, `watch`, `watchdog` and `worktree`. Only `changeapply` imports it.
 """
 from collections import Counter
 from pathlib import Path
@@ -58,9 +61,8 @@ from typing import NamedTuple
 
 from . import (
     changeresume, changes, common, conductheal, conductprompt, conductrec, control, decide,
-    decidecheck, decidejob, designmove, flows, guard, plancheck, questions, uncommitted, watchdog,
-    worktree)
-from .changeresume import release
+    decidecheck, decidejob, designmove, flows, guard, plancheck, uncommitted, watchdog, worktree)
+from .changeresume import end_decisions, release
 from .watch import answer_pending
 
 EVENT = 'plan-change'
@@ -71,6 +73,7 @@ STOP_REASON = 'the run stops for the change requests '  # then the ids of the ba
 NO_MODEL_RAN = ('interrupted', 'quiet')  # a decision that ended before its model started
 GAVE_UP = {'unchanged': 'no-edit', 'plan': 'plan-check'}  # problem of a decision: reason class
 PLAN_GONE = 'the plan file of the story is gone'
+SKIPPED_RE = re.compile(r'(?m)^\W*Skipped:')  # the note of a task that the user wants no more
 # test-only: the plan is revised and has no commit yet; its commit is made and not recorded
 CRASH_POINTS = ('change.revised', 'change.committed')
 
@@ -113,24 +116,21 @@ def work_of(flow, sid, step, story, run):
 
 def to_run(conductor, info, sid, left):
     """RUN: one step of the batch of a running run. left: the open changes of the story, oldest
-    first. True when something changed."""
+    first."""
     flow, step = conductor.flow, info['steps'][sid]
     rec = conductrec.read(flow)
     entry, story = conductrec.change(rec, sid), conductrec.story(rec, sid)
-    if entry['phase'] is None:
-        return stop_run(flow, sid, guard.newest(story['run_session'] or step['session']), left)
-    if entry['phase'] == 'stopping':
-        return wait_stop(flow, sid, left, entry, rec)
     work = work_of(flow, sid, step, story, True)
-    if entry['phase'] in changeresume.PHASES:
-        return changeresume.resume_run(flow, sid, step, story, entry, left, work)
-    newest = guard.newest(entry['session'])
-    if newest != entry['session']:
-        return start_over(work, flow, sid, entry, left, newest)
-    if not revise(work, flow, sid, left):
-        return False
-    conductrec.update_change(flow, sid, phase='committed')
-    return True
+    if entry['phase'] is None:
+        stop_run(flow, sid, guard.newest(story['run_session'] or step['session']), left)
+    elif entry['phase'] == 'stopping':
+        wait_stop(flow, sid, left, entry, rec)
+    elif entry['phase'] in changeresume.PHASES:
+        changeresume.resume_run(flow, sid, step, story, entry, left, work)
+    elif guard.newest(entry['session']) != entry['session']:
+        start_over(work, flow, sid, entry, left)
+    elif revise(work, flow, sid, left):
+        conductrec.update_change(flow, sid, phase='committed')
 
 
 def to_plan_ready(conductor, info, sid, left):
@@ -140,26 +140,26 @@ def to_plan_ready(conductor, info, sid, left):
     rec = conductrec.read(flow)
     entry, story = conductrec.change(rec, sid), conductrec.story(rec, sid)
     if story['stage'] != 'run':
-        return False  # its plan check comes first, in this pass
+        return  # its plan check comes first, in this pass
     work = work_of(flow, sid, step, story, False)
     if entry['phase'] is None:
         begin(flow, sid, left, 'revising', None)
     elif step.get('state') == 'running':  # somebody started the run by hand
-        return start_over(work, flow, sid, entry, left, step.get('session'))
-    if not revise(work, flow, sid, left):
-        return False
-    release(flow, sid)
-    return True
+        start_over(work, flow, sid, entry, left)
+        return
+    if revise(work, flow, sid, left):
+        release(flow, sid)
 
 
 def abandon(flow, sid, step, story, entry, left):
     """The batch ends before its last step (the flow or the story leaves its run): a change that is
-    not in the plan yet leaves no half edit in it. Returns the changes that are still open."""
-    session = entry['session']
+    not in the plan yet leaves no half edit in it, and no model that goes on. Returns the changes
+    that are still open."""
+    session, work = entry['session'], work_of(flow, sid, step, story, bool(entry['session']))
+    end_decisions(flow, sid, open_decisions(work, entry, left))
     if session and guard.newest(session) != session:
         # a resumed run works on the plan: the copy would remove its ticks
         return changeresume.applied(flow, sid, entry, left)
-    work = work_of(flow, sid, step, story, bool(session))
     for view in left if work else ():
         if view['id'] in entry['refs'] and view['id'] not in entry['done'] \
                 and not made_before(work, view['id']):
@@ -176,11 +176,21 @@ def begin(flow, sid, left, phase, session):
         mark_applying(flow, sid, view)
 
 
-def start_over(work, flow, sid, entry, left, session):
+def open_decisions(work, entry, left):
+    """The refs of the decisions of the changes that are not in the plan yet, also of one that a
+    kill left out of the record."""
+    refs = [entry['refs'].get(view['id']) for view in left if view['id'] not in entry['done']]
+    hidden = find_decision(work, entry['last']) if work else None
+    return [ref for ref in (*refs, hidden) if ref]
+
+
+def start_over(work, flow, sid, entry, left):
     """A run that somebody else started or resumed in the middle of the revision works on the plan
     now, so the copies are old: one that comes back would remove its ticks. End the batch. The run
     has each change that is committed. A new batch takes each other one, from the plan of the next
-    stop; its old decision keeps a place in `refs` for `last_decision`."""
+    stop. While an old model may still run, the next pass tries again."""
+    if not end_decisions(flow, sid, open_decisions(work, entry, left)):
+        return
     refs = dict(entry['refs'])
     for view in left:
         cid = view['id']
@@ -188,11 +198,11 @@ def start_over(work, flow, sid, entry, left, session):
         if made or cid in entry['done']:
             task = (view['stories'].get(sid) or {}).get('task')
             changes.mark(flow, cid, 'applied', sid, task=task or made and task_in(work, cid, made))
-        elif cid in refs:
-            refs[f'{cid} before {session}'] = refs.pop(cid)
-    conductrec.update_change(flow, sid, refs=refs)
+        else:
+            refs.pop(cid, None)
+    last = find_decision(work, None) if work else None  # also one that the record never had
+    conductrec.update_change(flow, sid, refs=refs, last=last or entry['last'])
     release(flow, sid)
-    return True
 
 
 def mark_applying(flow, sid, view, task=None):
@@ -209,9 +219,9 @@ def stop_run(flow, sid, session, left):
     stop never leaves a stopped run that nobody owns."""
     sdir = conductprompt.session_folder(session)
     if conductheal.state_of(session).get('stop_after') or watchdog.stop_request(sdir):
-        return False  # the user stops this run: the changes wait for its resume
+        return  # the user stops this run: the changes wait for its resume
     begin(flow, sid, left, 'stopping', session)
-    return send_stop(flow, sid, session, stop_reason(conductrec.read(flow), sid))
+    send_stop(flow, sid, session, stop_reason(conductrec.read(flow), sid))
 
 
 def stop_reason(rec, sid):
@@ -223,9 +233,8 @@ def send_stop(flow, sid, session, reason):
         control.stop_session(conductprompt.session_folder(session), after_task=True,
                              by='autopilot', reason=reason)
     except conductheal.FAILED_STARTS:
-        return False  # it ended, or another command moves it: the next pass looks again
+        return  # it ended, or another command moves it: the next pass looks again
     note(flow, f'the run {session} of story {sid} stops after its task', reason)
-    return True
 
 
 def stop_sent(session, st, reason):
@@ -238,32 +247,31 @@ def stop_sent(session, st, reason):
 
 
 def wait_stop(flow, sid, left, entry, rec):
-    """Follow the run to its stop. True when the batch went on or ended."""
+    """Follow the run to its stop."""
     session = guard.newest(entry['session'])
     if session != entry['session']:  # the watchdog or the user resumed it
         conductrec.update_change(flow, sid, session=session)
     st = conductheal.state_of(session)
     status = st.get('status')
-    if status == 'stopped' and st.get('stopped_after'):
+    if status == 'stopped' and st.get('stopped_after') and not changeresume.user_stopped(session):
         conductrec.update_change(flow, sid, phase='revising')
         note(flow, f'the run {session} of story {sid} stopped after its task',
              'its plan gets the change requests now')
-        return True
-    if status in ('stopped', 'failed'):  # the user stopped it at once, or `conductfail` owns it
+        return
+    if status in ('stopped', 'failed'):  # the user stopped it, or `conductfail` owns it
         release(flow, sid)
-        return True
+        return
     if status == 'done':
         for view in left:
             changes.refuse(flow, view['id'], 'run-finished',
                            'the run ended before it came to the stop after its task', story=sid)
         release(flow, sid)
-        return True
+        return
     if status == 'waiting' and not answer_pending(conductprompt.session_folder(session), st):
         conductprompt.ask_run(flow, session, st.get('waiting') or {}, rec)
     reason = stop_reason(rec, sid)
     if not stop_sent(session, st, reason):
         send_stop(flow, sid, session, reason)
-    return False
 
 
 # the revision of the plan ------------------------------------------------------------------------
@@ -296,20 +304,20 @@ def change_plan(work, view):
     entry = conductrec.change(conductrec.read(flow), work.sid)
     ref = entry['refs'].get(cid)
     if ref is None:
-        ref = conductprompt.newest_decision(flow, EVENT, work.subject, last_decision(entry))
+        ref = find_decision(work, entry['last'])
         if ref is None:
             if not work.path.is_file():
-                return refuse(work, cid, 'plan-check', PLAN_GONE)
+                return refuse(work, cid, 'plan-check', PLAN_GONE, back=False)
             lost = uncommitted.uncommitted_work(work.path)
             if lost:
                 return refuse(work, cid, 'uncommitted', ', '.join(lost['tasks'])
-                              + ' has all its boxes ticked but no commit')
+                              + ' has all its boxes ticked but no commit', back=False)
             # a decision that a kill hid is found above, so no model changed this plan yet
             common.atomic_write(copy_of(work, cid), work.path.read_bytes())
             ref = start(work, view, entry['answered'].get(cid))
         if ref is None:
             return False  # the flow is quiet now
-        conductrec.update_change(flow, work.sid, refs=dict(entry['refs'], **{cid: ref}))
+        conductrec.update_change(flow, work.sid, refs=dict(entry['refs'], **{cid: ref}), last=ref)
     found = decide.advance(ref)
     if found.get('state') != 'settled':
         return False
@@ -320,11 +328,11 @@ def change_plan(work, view):
     return take(work, view)
 
 
-def last_decision(entry):
-    """The id of the newest decision that a change of the story has, or None. Each change of a
-    story has the same subject, so an older decision belongs to another change."""
-    dids = [decide.parse_ref(ref)[1] for ref in entry['refs'].values()]
-    return max(dids, key=conductprompt.number, default=None)
+def find_decision(work, last):
+    """The ref of the newest `plan-change` decision of the plan after the decision last, or None.
+    Each change of a story has the same subject, so an older one belongs to another change."""
+    return conductprompt.newest_decision(work.flow, EVENT, work.subject,
+                                         decide.parse_ref(last)[1] if last else None)
 
 
 def start(work, view, answer=None):
@@ -367,13 +375,13 @@ def start_again(work, view, entry, old, answer=None):
     cid, answers = view['id'], dict(entry['answered'])
     if answer:
         answers[cid] = list(answer)
-    ref = conductprompt.newest_decision(work.flow, EVENT, work.subject, old['id'])
+    ref = find_decision(work, old['ref'])
     if ref is None:
         restore(work, cid)
         ref = start(work, view, answer)
     if ref is not None:
         conductrec.update_change(work.flow, work.sid, refs=dict(entry['refs'], **{cid: ref}),
-                                 answered=answers)
+                                 last=ref, answered=answers)
     return False
 
 
@@ -407,21 +415,19 @@ def gave_up(work, view, entry, found):
 
 
 def drop_question(work, cid, qid):
-    q = conductprompt.find_question(work.flow, qid)
-    if q is not None and flows.unanswered(q):
-        questions.cancel(work.flow, f'the change {work.ref(cid)} is settled', qid=qid)
+    changeresume.cancel_question(work.flow, qid, f'the change {work.ref(cid)} is settled')
 
 
 def take(work, view):
     """The model revised the plan: check it, commit it and write the line of the change. True: the
     change is settled."""
     flow, cid = work.flow, view['id']
-    copy = copy_of(work, cid)
-    if not copy.is_file():
-        return refuse(work, cid, 'lost-work', f'the copy {copy} of the old plan is gone, so '
-                      'nothing shows that each finished task is still there: check the plan')
-    made = made_before(work, cid)
+    copy, made = copy_of(work, cid), made_before(work, cid)
     if made is None:
+        if not copy.is_file():
+            return refuse(work, cid, 'lost-work', f'the copy {copy} of the old plan is gone, so '
+                          'nothing shows that each finished task is still there: the plan of the '
+                          'last commit is back')
         reason, why = problem_of(text_of(copy), text_of(work.path), work)
         if reason:
             return refuse(work, cid, reason, why)
@@ -444,9 +450,11 @@ def take(work, view):
     return True
 
 
-def refuse(work, cid, reason, why):
-    """Put the old plan back and refuse the change for the story; True: it is settled."""
-    restore(work, cid)
+def refuse(work, cid, reason, why, back=True):
+    """Put the old plan back and refuse the change for the story; True: it is settled. back=False:
+    no model saw this plan, and a copy that is there is of an earlier stop of the run."""
+    if back:
+        restore(work, cid)
     changes.refuse(work.flow, cid, reason, conductprompt.short(why), story=work.sid)
     return True
 
@@ -459,9 +467,11 @@ def copy_of(work, cid):
 
 
 def restore(work, cid):
-    """Write the copy back when the plan differs from it. No copy: no model saw the plan."""
+    """Write the copy back when the plan differs from it. The copy is gone: the plan of the last
+    commit, because nobody checked the edit of the model."""
     copy = copy_of(work, cid)
     if not copy.is_file():
+        designmove.git(work.wt, 'checkout', '-q', 'HEAD', '--', work.rel)
         return
     data = copy.read_bytes()
     if not work.path.is_file() or work.path.read_bytes() != data:
@@ -480,6 +490,10 @@ def problem_of(old, new, work):
         boxes = checked(old, older) - checked(new, older)
         if boxes:
             return 'lost-work', f'{sum(boxes.values())} checked boxes are gone or open again'
+        ticked = checked(new, older) - checked(old, older)
+        if ticked and len(SKIPPED_RE.findall(new)) <= len(SKIPPED_RE.findall(old)):
+            return 'lost-work', f'{sum(ticked.values())} boxes are checked with no work and no ' \
+                                '`Skipped:` note'
     found = plancheck.check_plan(work.path)
     if found['verdict'] not in decidecheck.PLAN_PASSES:
         return 'plan-check', 'the runner cannot use the plan: ' + '; '.join(found['problems'])

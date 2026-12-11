@@ -27,7 +27,8 @@ Rules:
   second one, also after a kill between two writes.
 - A batch (`phase` of the map is set) owns its story: `owns` keeps the stages of `conductstory` off
   it, so a run that the batch stopped gets no `run-stopped` question. The batch ends with no result
-  when the flow or the story leaves its run (`holds`): its open changes are routed again.
+  when the flow or the story leaves its run (`holds`): its open changes are routed again. A flow
+  that is `stopped` already ends its batches too, so no half edit stays in a plan.
 - TEXT writes the final line before the plan starts, and `plancmd.start_plan` reads the record at
   each start (`changes.story_block`). So a kill between them, a second try and a new plan of the
   story all give the same text.
@@ -58,6 +59,7 @@ WHY = {  # reason class: the full reason in the flow log
     'flow-stopping': 'the flow is stopping, so nothing applies a change',
     'story-merged': 'the story is merged, and a merged story takes no change',
     'run-finished': 'the run of the story ended, so no run can take the change'}
+KEPT = '; the plan has the change already, and its commit stays'  # its batch ended after it
 GIVEN = 'the user asked for the changes '  # the reason of a `revise` answer: then the change ids
 CHANGE = 'change'  # the handled value of a draft that got changes
 PROMPTS = {'draft': 'draft', 'review': 'question', 'decision': 'question'}  # kind_of: the prompt
@@ -153,16 +155,20 @@ def holds(flow_state, step_state, stage):
 
 def route(conductor, rec, info):
     """One pass over the open changes of the flow: the final line of each change that its story can
-    not get, and one step of the path of each other one. A stopped or done flow gets nothing."""
+    not get, and one step of the path of each other one. A stopped or done flow gets no line; a
+    stopped one ends its batches."""
     flow, state = conductor.flow, (info or {}).get('state')
-    if not info or state in flows.QUIET_STATES and state != 'stopping':
+    if not info or state == flows.DONE:
         return
     found = {view['id']: view for view in changes.views(flow)}
     if not found:
         return  # no change request: no write and no read of a session
-    rec = expand(flow, rec, info, found)
+    stopped = state == 'stopped'
+    rec = (rec or {}) if stopped else expand(flow, rec, info, found)
     for sid, step in (info.get('steps') or {}).items():
         entry = conductrec.change(rec, sid)
+        if stopped and entry['phase'] is None:
+            continue
         left = [found[cid] for cid in entry['wanted'] if cid in found
                 and (found[cid]['stories'].get(sid) or {}).get('state') not in changes.FINAL]
         known = sid in (rec.get('stories') or {})
@@ -174,6 +180,8 @@ def route(conductor, rec, info):
             left = changerun.abandon(flow, sid, step, story, entry, left)
             changerun.release(flow, sid)
             batch = False
+        if stopped:
+            continue
         if batch:  # its own run is stopped: the batch goes on, not a new route
             path, reason = RUN if entry['session'] else PLAN_READY, None
         elif left:
@@ -183,7 +191,8 @@ def route(conductor, rec, info):
             continue
         if path == REFUSED:
             for view in left:
-                changes.refuse(flow, view['id'], reason, WHY[reason], story=sid)
+                kept = KEPT if view['id'] in entry['done'] else ''
+                changes.refuse(flow, view['id'], reason, WHY[reason] + kept, story=sid)
             continue
         take = {TEXT: to_story_text, PLAN_SESSION: to_plan_session, PLAN_READY: to_plan_ready,
                 RUN: to_run}.get(path)
@@ -214,8 +223,8 @@ def expand(flow, rec, info, found):
 
 
 # the paths -----------------------------------------------------------------------------------
-# Each one takes the open changes of the story (their views, oldest first) and returns True when it
-# wrote a step of one. to_plan_ready and to_run come from `changerun`.
+# Each one takes the open changes of the story (their views, oldest first). to_plan_ready and to_run
+# come from `changerun`.
 
 def to_story_text(conductor, info, sid, left):
     """TEXT: the story did not start, so each change is applied with no task: the text that `plan`
@@ -227,10 +236,9 @@ def to_story_text(conductor, info, sid, left):
     flow = conductor.flow
     story = conductrec.story(conductrec.read(flow), sid)
     if story['stage'] == 'worktree' and conductheal.plan_sessions(flow, sid, story['superseded']):
-        return False
+        return
     for view in left:
         changes.mark(flow, view['id'], 'applied', sid)
-    return True
 
 
 def to_plan_session(conductor, info, sid, left):
@@ -240,7 +248,8 @@ def to_plan_session(conductor, info, sid, left):
     rec = conductrec.read(flow)
     newest = guard.newest(plan_session(flow, sid, conductrec.story(rec, sid)))
     waiting = conductheal.state_of(newest).get('waiting')
-    return bool(waiting) and revise_draft(flow, newest, waiting, rec, conductprompt.PLAN)
+    if waiting:
+        revise_draft(flow, newest, waiting, rec, conductprompt.PLAN)
 
 
 def to_design_session(flow, first, newest, waiting, rec):

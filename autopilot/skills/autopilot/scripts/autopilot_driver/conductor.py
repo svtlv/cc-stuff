@@ -483,6 +483,9 @@ class Conductor:
             flowcmd.stop_flow(self.flow, by='autopilot', reason=reason)
         except (flows.FlowError, common.LockTimeout) as exc:
             note(self.flow, 'the conductor could not stop the flow', common.one_line(exc))
+        info = flows.load_flow(self.flow)
+        if (info or {}).get('state') in flows.QUIET_STATES:  # no later pass ends a batch of changes
+            changeapply.route(self, conductrec.read(self.flow), info)
         return self.result('stopped', reason=reason)
 
 

@@ -103,6 +103,10 @@ def stop_here(sdir, moved, after_task, cancel, by, reason):
             {'stop_after_task': bool(after_task), 'by': by, 'reason': reason}))
         return {'ok': True, 'session': sdir.name,
                 'status': 'stop queued' if after_task else 'stop cancelled'}
+    if by == 'user' and st.get('stopped_after'):
+        # a batch of change requests stopped it: this line keeps the batch from its resume
+        log_decision(sdir, kind='decision', by=by, text='stop: the session stays stopped',
+                     reason=reason)
     # owner_gone, not pid_alive: after a reboot another program can have a recorded pid
     if not common.owner_gone(st.get('pid'), st.get('pid_token')):
         common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json', json.dumps({'stop': True}))

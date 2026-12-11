@@ -37,6 +37,8 @@ same step and asks no answered prompt again:
                         session       the run session that the batch stopped
                         done          the change ids of the batch that are in the plan
                         refs          change id: the ref of its newest `plan-change` decision
+                        last          the ref of the newest one of the story, also after the
+                                      batch of its change ended
                         answered      change id: [question, answer] of the user that its newest
                                       decision applies (`changerun`)
     stop_reason     why the stop path ran (state `stopped`)
@@ -87,7 +89,7 @@ STORY_DEFAULTS = {'stage': 'worktree', 'plan_session': None, 'plan_file': None,
                   'decision': None, 'failed': {}}
 CHANGE_PHASES = ('stopping', 'revising', 'committed', 'resuming')
 CHANGE_DEFAULTS = {'wanted': [], 'batch': [], 'phase': None, 'session': None, 'done': [],
-                   'refs': {}, 'answered': {}}
+                   'refs': {}, 'last': None, 'answered': {}}
 
 
 def path(flow):

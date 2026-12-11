@@ -99,7 +99,7 @@ class RunCase(apply_tests.RouteCase):
             (Path.cwd() / target).read_text(encoding='utf-8')) if task and not ticked]
         self.resumed.append({'sid': sid, 'target': target, 'cwd': os.getcwd(), 'flow': flow,
                              'step': extra['step'], 'from': extra['restore_from'],
-                             'task': todo[0]})
+                             'task': todo[0] if todo else None})
         shutil.rmtree(self.folder(sid), ignore_errors=True)  # as launch_session does
         self.session(sid, kind, extra['step'], os.getcwd(), target=target, argv=source['argv'],
                      restore_from=extra['restore_from'])
@@ -154,17 +154,19 @@ class RunCase(apply_tests.RouteCase):
         return [common.read_json(p) for p in sorted(folder.glob('*.json'))]
 
     def take_inbox(self, name):
-        """What the supervisor does with a queued stop: the state, its log and no message."""
-        sdir = self.state / 'sessions' / name
-        for path in sorted((sdir / 'inbox').glob('*.json')):
-            msg = common.read_json(path)
-            path.unlink()
-            if 'stop_after_task' in msg:
-                st = common.read_json(sdir / 'state.json')
-                common.write_json(sdir / 'state.json',
-                                  dict(st, stop_after=bool(msg['stop_after_task'])))
-                common.log_decision(sdir, kind='decision', by=msg.get('by', 'user'),
-                                    text='stop after the current task', reason=msg.get('reason'))
+        """The real supervisor code takes the messages: the state and the line of its log."""
+        sup = supervisor.Supervisor(self.state / 'sessions' / name)
+        try:
+            sup.process_inbox()
+            sup.save()
+        finally:
+            sup.log.close()
+
+    def user_stop(self, name):
+        """`AP stop` of a run that is stopped already. No process of this test has its pid."""
+        sdir = self.folder(name)
+        common.write_json(sdir / 'state.json', dict(common.read_json(sdir / 'state.json'), pid=None))
+        STOP_SESSION(sdir, reason='not now')
 
     # the conductor ------------------------------------------------------------------------------
 
@@ -372,6 +374,20 @@ class Stop(RunCase):
         self.assertEqual((self.entry()['phase'], self.entry()['session']), ('stopping', new))
         self.assertEqual(len(self.inbox_of(new)), 1)
 
+    def test_a_stop_of_the_user_after_the_stop_of_the_batch_wins(self):
+        run = self.running()
+        cid = self.add('1')
+        self.passes()
+        STOP_SESSION(self.state / 'sessions' / run, after_task=True)
+        self.stops_after_task(run)
+        self.passes(2)
+        self.assertEqual((self.entry()['phase'], self.line(cid)[0]), (None, 'applying'))
+        self.assertEqual((self.story('1')['ask']['why'], self.plan_decisions()),
+                         ('run-stopped', []))
+        new = self.resume(run, 'run')
+        self.passes(2)
+        self.assertEqual((self.entry()['phase'], self.entry()['session']), ('stopping', new))
+
     def test_a_run_that_ends_first_refuses_the_changes(self):
         run = self.running()
         one, two = self.add('1'), self.add()
@@ -555,6 +571,88 @@ class Revision(RunCase):
         work = changerun.Work(self.flow, '1', str(self.wt), PLAN_REL, True)
         self.assertEqual(changerun.problem_of(old, new, work)[0], reason)
 
+    def test_an_open_task_that_is_checked_with_no_note_is_lost_work(self):
+        ticked = REVISED.replace('- [ ] b\n- [ ] run the tests', '- [x] b\n- [x] run the tests')
+        note = DONE.replace('- [ ] b\n', 'Skipped: an old request, change request c0\n- [ ] b\n')
+        for old, new in ((DONE, ticked), (DONE, DONE.replace('- [ ] b\n', '- [x] b\n')),
+                         (note, note.replace('- [ ] b\n', '- [x] b\n'))):  # the note is older
+            with self.subTest(new=new):
+                self.assertEqual(changerun.problem_of(old, new, None)[0], 'lost-work')
+        [cid] = self.revising()
+        self.passes()
+        self.model_ends('fixed', ticked)
+        self.passes()
+        self.assert_refused(cid, 'lost-work')
+        self.assertIn('`Skipped:` note', self.why(cid))
+
+    def test_a_task_that_the_user_wants_no_more_is_skipped_with_a_note(self):
+        [cid] = self.revising()
+        self.passes()
+        skipped = DONE.replace('- [ ] b\n- [ ] run the tests\n',
+                               '- [x] b\n- [x] run the tests\n\nSkipped: not wanted, change '
+                               'request c1\n')
+        self.model_ends('fixed', skipped)
+        self.passes(2)
+        self.assertEqual((self.line(cid), self.change_commits()),
+                         (('applied', 2, None), [self.message(cid)]))
+        [run] = self.resumed  # no task is open: the runner goes on to its review
+        self.assertIsNone(run['task'])
+
+    def test_a_lost_copy_of_the_old_plan_brings_the_last_commit_back(self):
+        [cid] = self.revising()
+        self.passes()
+        changerun.copy_of(self.work(), cid).unlink()
+        self.model_ends('fixed', REVISED)
+        self.passes()
+        self.assert_refused(cid, 'lost-work')
+        self.passes()
+        [run] = self.resumed
+        self.assertEqual(run['task'], 'Task 2: two')  # the refused change is in no run
+
+    def test_a_lost_copy_after_the_commit_keeps_the_change(self):
+        [cid] = self.revising()
+        self.passes()
+        self.model_ends('fixed', REVISED)
+        with stop_at('change.committed'), self.assertRaises(Killed):
+            self.step()
+        changerun.copy_of(self.work(), cid).unlink()
+        self.passes(2)
+        self.assertEqual((self.line(cid), self.text()), (('applied', None, None), REVISED))
+
+    def work(self):
+        return changerun.Work(self.flow, '1', str(self.wt), PLAN_REL, True)
+
+    def test_a_worktree_that_is_gone_refuses_the_change(self):
+        [cid] = self.revising()
+        with mock.patch.object(changerun, 'work_of', return_value=None):
+            self.passes()
+        self.assertEqual((self.line(cid), self.plan_decisions()),
+                         (('refused', None, 'plan-check'), []))
+
+    def test_a_commit_that_would_hold_more_than_the_plan_is_refused(self):
+        [cid] = self.revising()
+        self.passes()
+        for paths in ((None, 'no git'), ([PLAN_REL, 'stray.txt'], '')):
+            with self.subTest(paths=paths), self.assertRaises(flows.FlowError), \
+                    mock.patch.object(changerun.worktree, 'staged_paths', return_value=paths):
+                self.write_plan(REVISED)
+                changerun.commit(self.work(), cid)
+        self.model_ends('fixed', REVISED)
+        with mock.patch.object(changerun.worktree, 'staged_paths', return_value=(None, 'no git')):
+            self.passes()
+        self.assert_refused(cid, 'uncommitted')
+
+    def test_a_flow_that_stops_before_the_decision_starts_none(self):
+        [cid] = self.revising()
+        info = flows.load_flow(self.flow)  # the pass read an active flow
+        self.edit_flow_json(self.flow, state='stopping')
+        changeapply.route(self.conductor, self.record(), info)
+        self.assertEqual((self.plan_decisions(), self.line(cid)[0]), ([], 'applying'))
+        self.edit_flow_json(self.flow, state='active')
+        with mock.patch.object(decide, 'start', return_value=None):  # it stops in the start
+            self.passes()
+        self.assertEqual((self.entry()['refs'], self.entry()['phase']), ({}, 'revising'))
+
     def test_a_plan_that_fails_its_check_is_refused(self):
         [cid] = self.revising()
         self.passes()
@@ -674,6 +772,76 @@ class Revision(RunCase):
         self.assertEqual([line for line in self.lines() if line[0] == one],
                          [(one, '1', 'applying', None)] * 2 + [(one, '1', 'applied', None)])
 
+    def test_an_old_copy_never_comes_back_over_the_work_of_a_resumed_run(self):
+        ticked = DONE.replace('- [ ] b\n- [ ] run the tests', '- [x] b\n- [x] run the tests')
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                if not gone:
+                    [cid] = self.revising()
+                    self.passes()
+                    new = self.resume(self.entry()['session'], 'run')
+                    self.passes(2)  # the old batch ends, and the run gets a new stop
+                    self.write_plan(ticked)
+                    (self.wt / 'two.py').write_text('two = 2\n', encoding='utf-8')
+                    self.stops_after_task(new)
+                    self.passes(2)
+                    self.assertEqual(self.line(cid), ('refused', None, 'uncommitted'))
+                    self.assertEqual(self.text(), ticked)
+                else:  # the copy of the change is there, and the plan file is not
+                    self.plan.unlink()
+                    view = changes.view(self.flow, cid)
+                    conductrec.update_change(self.flow, '1', refs={})
+                    self.assertTrue(changerun.change_plan(self.work(), view))
+                    self.assertFalse(self.plan.exists())
+
+    def test_a_resume_of_the_user_ends_the_model_and_its_question(self):
+        for hidden in (False, True):
+            with self.subTest(hidden=hidden):
+                if not hidden:
+                    [cid] = self.revising()
+                    self.passes()
+                else:  # a kill came before the ref of the decision was in the record
+                    self.stops_after_task(self.entry()['session'])
+                    self.passes()
+                    with self.killed_after_start():
+                        self.step()
+                old = decide.view(self.plan_decisions()[-1])
+                q = questions.add(self.flow, f"decision-{old['ref']}", 'Which list?', 'it is open',
+                                  'recovery', options=['a', 'b'], kind='choice', recommend=1)
+                self.resume(self.entry()['session'], 'run')
+                self.stops.clear()
+                with mock.patch.object(control, 'stop_session',
+                                       side_effect=flows.FlowError('busy')):
+                    self.passes()
+                self.assertEqual(self.entry()['phase'], 'revising')  # the model may still run
+                self.passes()
+                self.assertEqual((self.stops, self.entry()['phase']), ([old['session']], None))
+                self.assertEqual(conductprompt.find_question(self.flow, q['qid'])['state'],
+                                 'cancelled')
+                self.assertEqual((self.entry()['refs'], self.entry()['last']), ({}, old['ref']))
+                self.passes()  # the change is open, and the run gets a new stop
+                self.assertEqual((self.entry()['phase'], self.line(cid)[0]),
+                                 ('stopping', 'applying'))
+
+    def test_a_flow_that_stopped_already_leaves_no_half_edit(self):
+        [cid] = self.revising()
+        self.passes()
+        before = self.lines()
+        self.write_plan(BROKEN)
+        self.edit_flow_json(self.flow, state='stopped')
+        self.assertEqual(self.step()['conductor'], 'quiet')
+        self.assertEqual((self.text(), self.entry()['phase']), (DONE, None))
+        self.assertEqual((self.lines(), self.line(cid)[0]), (before, 'applying'))  # no line
+
+    def test_the_stop_path_of_the_conductor_leaves_no_half_edit(self):
+        self.revising()
+        self.passes()
+        session = decide.view(self.plan_decisions()[-1])['session']
+        self.write_plan(BROKEN)
+        self.assertEqual(self.conductor.stop('the user stopped it')['conductor'], 'stopped')
+        self.assertEqual(changerun.conductheal.state_of(session)['status'], 'stopped')
+        self.assertEqual((self.text(), self.entry()['phase']), (DONE, None))
+
     def test_a_flow_stop_after_a_resume_of_the_user_keeps_the_work_of_the_run(self):
         self.revising()
         self.passes()
@@ -725,6 +893,32 @@ class Questions(RunCase):
         self.assertEqual((self.line(cid), self.entry()['refs']),
                          (('applying', 2, None), {cid: ref}))
         self.assertEqual(self.change_commits(), [self.message(cid)])
+
+    def test_the_answer_stays_when_the_second_decision_has_no_model(self):
+        cid, q = self.asked()
+        self.answer(q, 'The user list')
+        with mock.patch.object(decide, 'first_start', side_effect=Killed), \
+                self.assertRaises(Killed):
+            self.step()
+        self.passes(2)
+        self.assertEqual([rec['problem'] for rec in self.plan_decisions()],
+                         [None, 'interrupted', None])
+        self.assertIn('The answer: The user list', self.job())
+        self.assertEqual(self.line(cid)[0], 'applying')
+
+    def test_the_answer_stays_for_the_next_stop_of_the_run(self):
+        cid, q = self.asked()
+        self.answer(q, 'The user list')
+        self.passes()
+        new = self.resume(self.entry()['session'], 'run')
+        self.passes(2)
+        self.stops_after_task(new)
+        self.passes(2)
+        self.assertEqual(len(self.plan_decisions()), 3)
+        self.assertIn('The answer: The user list', self.job())
+        self.model_ends('fixed', REVISED)
+        self.passes()
+        self.assertEqual(self.line(cid), ('applying', 2, None))
 
     def test_a_second_question_refuses_the_change(self):
         cid, q = self.asked()
@@ -928,6 +1122,15 @@ class Resume(RunCase):
         self.assertEqual((self.resumed, self.line(cid)), ([], ('applied', 2, None)))
         self.assertEqual((self.story('1')['run_session'], self.entry()['phase']), (new, None))
 
+    def test_a_run_that_the_user_stops_in_the_batch_is_not_resumed(self):
+        [cid] = self.committed()
+        old = self.entry()['session']
+        self.user_stop(old)
+        self.passes(2)
+        self.assert_stays_stopped(old, (cid, '1', 'refused', 'resume-failed'))
+        self.assertIn('the user stopped the run', self.why(cid))
+        self.assertEqual((self.text(), self.change_commits()), (REVISED, [self.message(cid)]))
+
     # the same inputs ----------------------------------------------------------------------------
 
     def inputs(self, session, work=None, **story):
@@ -1029,7 +1232,10 @@ class Resume(RunCase):
         [cid] = self.committed()
         old = self.entry()['session']
         self.failures.append(died('resume refused: its command: ralphex --api-key=abc123def'))
-        self.passes()
+        out = io.StringIO()  # conductor.log
+        with contextlib.redirect_stdout(out):
+            self.passes()
+        self.assertNotIn('abc123def', out.getvalue())
         self.assertEqual(self.line(cid), ('refused', None, 'resume-failed'))
         self.assertIn(f'AP resume {old} shows the error', self.why(cid))
         self.assertNotIn('abc123def', json.dumps(self.flow_entries()))
@@ -1079,6 +1285,8 @@ class Resume(RunCase):
         self.assertEqual((self.line(cid), self.entry()['phase']),
                          (('refused', None, 'flow-stopping'), None))
         self.assertEqual(self.resumed, [])
+        self.assertIn('the plan has the change already, and its commit stays', self.why(cid))
+        self.assertEqual((self.text(), self.change_commits()), (REVISED, [self.message(cid)]))
 
     def test_a_done_flow_resumes_nothing(self):
         self.committed()

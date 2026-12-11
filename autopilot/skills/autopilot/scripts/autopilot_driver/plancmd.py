@@ -30,9 +30,10 @@ def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
     With report=False (the conductor) it prints nothing; a refusal still ends with `die`
     (SystemExit), which the caller catches. The checks come in the order of `plan`: the
     refusal of the flow, the story description, then the setup gate. desc replaces the brief
-    of the story. The runner also gets the changes that the story applied (`story_block`). The
-    target of the session does not hold them: it is an output, and the launcher and the watchdog
-    compare it. The defaults are the ones of `plan`."""
+    of the story. The runner also gets the changes that the story applied (`story_block`), and with
+    no conductor at work the open ones too (`take_open`). The target of the session does not hold
+    them: it is an output, and the launcher and the watchdog compare it. The defaults are
+    the ones of `plan`."""
     cli_args = list(cli_args)
     sessions.refuse_launch(flow)
     repo = common.git_root()
@@ -44,6 +45,7 @@ def start_plan(flow, sid, cli_args=(), max_restarts=2, report=False, desc=None,
             brief, step_extra = step_description(flow, sid, repo)
         except FlowError as exc:
             die(str(exc))
+        changes.take_open(flow, step_extra['step'])
         desc, block = desc or brief, changes.story_block(flow, step_extra['step'])
     if not desc:
         die('plan needs --desc, or --flow and --step for a story of a design')
