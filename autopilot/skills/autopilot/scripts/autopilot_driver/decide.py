@@ -11,7 +11,7 @@ the decision is `settled`:
                           it final (one check each `ciwait.POLL_S`), at most
                           `decidejob.CHECK_WAIT_S` after the end of the model;
                           a failed check settles `gave-up` (no question for a fix that the state
-                          refutes: `decidecheck.REFUTED`); a missing, wrong or `gave-up` result
+                          refutes: `decidecheck.NO_QUESTION`); a missing, wrong or `gave-up` result
                           gets one retry with the same job bytes, else `gave-up` with one question;
                           a session that the user stopped gets no retry
 
@@ -573,7 +573,7 @@ def ask(rec):
     gave up, then settle it."""
     drop_questions(rec, 'the decision model gave up')
     qid = asked_before(rec)
-    if qid is None and rec.get('problem') not in decidecheck.REFUTED \
+    if qid is None and rec.get('problem') not in decidecheck.NO_QUESTION \
             and not flow_quiet(rec['flow']):  # right before: questions.add reopens
         try:
             qid = questions.add(rec['flow'], DRIVER, question_text(rec),

@@ -682,6 +682,28 @@ class Checks(EndCase):
         self.assertEqual([o['qid'] for o in self.open_questions()], [q['qid']])
         self.assertEqual((len(self.decisions(CI)), self.merges), (2, []))
 
+    def test_a_fix_whose_checks_need_the_user_starts_no_second_model(self):
+        self.fail_checks()
+        for count, result in enumerate(('manual', 'closed'), 1):
+            with self.subTest(result=result):
+                ref = self.newest(CI)
+                self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+                with mock.patch.object(ciwait, 'look_up', return_value={'result': result}):
+                    for _ in range(3):  # the check of the fix, the read of its checks, the wait
+                        self.assertIsNone(self.advance())
+                q = self.asked('ci-other')
+                self.assertIn(f'ended with the result `{result}`', q['question'])
+                self.assertEqual([o['qid'] for o in self.open_questions()], [q['qid']])
+                self.assertEqual((len(self.decisions(CI)), self.stage()), (count, 'ci'))
+                self.checks_fail()  # the user acted, and now a check failed: a new cycle
+                self.answer(q, TRY_AGAIN)
+                self.advance()
+                self.advance()
+                self.assertEqual((len(self.decisions(CI)), self.open_questions()),
+                                 (count + 1, []))
+                self.assertIn('fix attempt 1 of 2', self.job(self.newest(CI)))
+        self.assertEqual(self.merges, [])
+
     def test_try_the_decision_again_starts_no_model_for_checks_that_pass_now(self):
         ref = self.fail_checks()
         qid = self.model_gives_up(ref)
@@ -1136,6 +1158,21 @@ class Merges(EndCase):
         self.advance()
         self.assertEqual((self.states()['1'], self.merges[-1][1]), ('done', 'resolved'))
         self.assertEqual(len(self.decisions(MERGE)), 2)
+
+    def test_try_again_publishes_a_fix_whose_publish_did_not_end(self):
+        self.conflict()
+        self.two_attempts(MERGE)
+        # the publish of the model pushed its commit, and then it stopped before the request
+        flows.record_step(self.flow, '1', published_sha='resolved', drop=publish.NO_PR)
+        self.answer(self.asked(MERGE), TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.assertEqual((self.stage(), len(self.merges), len(self.publishes)), ('ran', 1, 1))
+        for _ in range(3):  # the publish, its checks and the merge
+            self.advance()
+        self.assertEqual((self.states()['1'], len(self.merges), len(self.publishes)),
+                         ('done', 2, 2))
+        self.assertEqual((self.step_info()['pr'], self.open_questions()), (request('1'), []))
 
     def test_an_open_question_goes_when_the_user_merges_the_story(self):
         self.conflict()

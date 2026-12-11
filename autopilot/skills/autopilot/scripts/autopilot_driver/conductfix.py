@@ -10,6 +10,7 @@ or while a conflict stopped its merge:
          ┌──► one decision model ──┬─► fixed: FIXED, the driver checked the fix
          │                         ├─► asked: the queue question waits for its answer ──┐
          │                         ├─► gave-up: `Try the decision again` ───────────────┤
+         │                         ├─► USER: only the user can change its checks        │
          │                         └─► a wrong `fixed`: the checks fail again, no merge ┤
          └──────────────────────────── the next attempt ◄───────────────────────────────┘
 
@@ -32,6 +33,8 @@ Rules:
 - A quiet flow starts nothing, and no decision moves on in it.
 - `Try the decision again` first checks the real state again: the checks can pass now (slow checks,
   a fix of the user). Then the cause is gone, and no model starts.
+- A model repairs a failed check only. When the checks of a fix wait for a manual job, or the user
+  closed the request (`decidecheck.NEEDS_USER`), no attempt starts: USER, and the caller asks.
 - A story that needs no fix any more goes to `settled`: nobody answers the question of its open
   decision. The model of a merged story ends first. A story that a newer run, a requeue or an end
   with no merge took away stops its model: it would commit in the worktree of the new work.
@@ -47,7 +50,7 @@ from . import (
 
 CI, MERGE = 'ci-failed', 'merge-conflict'  # the events; also the `why` of their limit question
 ATTEMPTS = 2                   # the decisions of one cycle
-FIXED, WAIT = 'fixed', 'wait'  # the results of `handle` that are no stop
+FIXED, WAIT, USER = 'fixed', 'wait', 'user'  # the results of `handle` that are no stop
 ENTRY = {'refs': [], 'answered': False, 'answer': None, 'base': 0, 'exhausted': False}
 LIVE = ('starting', 'running', 'lost')  # the states of a decision whose model can still work
 MAX_FILES = 20                 # the conflict files that the event text names
@@ -147,7 +150,8 @@ def event_text(event, flow, sid, facts, attempt, answer=None):
 def handle(conductor, sid, story, event, subject, text, ask):
     """One step of the fix cycle of the event of story sid. subject: the subject of its decisions;
     text(attempt, answer): the event text of the next one; ask(event): the limit question of the
-    story. FIXED (the driver checked the fix), WAIT, or the result of the stop path."""
+    story. FIXED (the driver checked the fix), WAIT, USER (the checks of the fix need the user), or
+    the result of the stop path."""
     flow = conductor.flow
     entry = entry_of(story, event)
     if decide.flow_quiet(flow):
@@ -221,14 +225,18 @@ def asked(conductor, sid, event, entry, view, ask, attempt):
 def gave_up(conductor, event, view, attempt):
     """The decision gave up: wait for its driver question. `Try the decision again` is the next
     attempt, or FIXED when the cause is gone now; each other answer runs the stop path. A fix that
-    the driver found wrong has no question: the next attempt starts."""
+    the driver found wrong has no question: the next attempt starts. Checks that need the user now:
+    USER."""
     if view.get('problem') in decidecheck.REFUTED:
         return attempt()
+    if view.get('problem') in decidecheck.NEEDS_USER:
+        return USER
     q = conductprompt.find_question(conductor.flow, view.get('driver_question'))
     if q is not None and flows.unanswered(q):
         return WAIT
     if conductprompt.chosen(q) != conductprompt.RETRY:
         return conductor.stop(f'{event} decision stopped')
-    if decidecheck.check(view, {'outcome': 'fixed'})[0]:
+    fixed, problem = decidecheck.check(view, {'outcome': 'fixed'})
+    if fixed:
         return FIXED
-    return attempt()
+    return USER if problem in decidecheck.NEEDS_USER else attempt()

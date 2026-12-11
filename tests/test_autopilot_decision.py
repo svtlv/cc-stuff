@@ -1450,6 +1450,14 @@ class Checks(DecisionCase):
             self.model_ended_long_ago(rec, 61)  # now the failed checks are those of the fix
             self.assert_failed(self.advance(rec), 'checks', asked=False)
 
+    def test_checks_of_a_fix_that_need_the_user_have_their_own_class(self):
+        subject = {'story': '2', 'pr': PR}
+        for result in ('manual', 'closed'):  # no check failed, so the class is not `checks`
+            with self.subTest(result=result), mock.patch.object(ciwait, 'POLL_S', 0), \
+                    mock.patch.object(ciwait, 'look_up', return_value={'result': result}):
+                self.assert_failed(self.outcome('ci-failed', subject, 'fixed'), result,
+                                   asked=False)
+
     def test_fixed_merge_conflict(self):
         self.edit_flow_json(self.flow, steps={'2': {'state': 'blocked', 'conflicts': ['a.py']}})
         self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge',

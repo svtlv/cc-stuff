@@ -28,9 +28,8 @@ Rules:
 - A kill at any point does nothing twice. `publish_run` and `merge_step` are journaled, and each
   pass reads `flow.json` again: a publish of the newest run that ended (`published`) is skipped,
   and a `done` story merges no more. The stage and the CI record change in one write.
-- The merge takes the published commit. A branch with another commit (a fix that was pushed by
-  hand), here or only on the remote (`conductpush`), goes back to `ran`: a publish, and the checks
-  of that commit.
+- The merge takes the published commit. A story with another one (a fix that was pushed by hand), or
+  with a publish that did not end (`conductpush.behind`), goes back to `ran`: a publish, its checks.
 - A newer run of the story replaces the work: the story goes back to the stage `run`. It, a requeue
   and an end with no merge stop the fix model and cancel the open question (`release`).
 - With no network, a refused publish or merge asks nothing: a later pass tries it again.
@@ -312,21 +311,22 @@ def ci_stage(conductor, sid, step, story, info):
     story = conductrec.story(conductrec.read(flow), sid)  # with the count of the failed checks
     out = fix(conductor, sid, story, CI, {'session': story['run_session'], 'pr': url,
                                           'checks': story['ci'].get('checks')})
-    if out != conductfix.FIXED:
+    if out not in (conductfix.FIXED, conductfix.USER):
         return out
     # the failed result belongs to the old commit: a new CI record goes into the same write as the
     # stage, so a kill never leaves the stage `ci` with a fix that counts for later checks
     step = step_of(flow, sid)
-    return to_merge(flow, sid, step, story, 'its checks pass now',
-                    ci=conductci.new(step.get('pr') or url))
+    ci = conductci.new(step.get('pr') or url)
+    if out == conductfix.FIXED:
+        return to_merge(flow, sid, step, story, 'its checks pass now', ci=ci)
+    # the checks of the fix need the user: the next read of them asks `ci-other`
+    conductrec.update_story(flow, sid, **dict(renewed(story), ci=ci))
+    return None
 
 
 def to_merge(flow, sid, step, story, why, **fields):
-    """The stage `merge` after the checks (fields: more record fields of the same write). A branch
-    with a commit that no publish recorded, also one that is only on the remote, or a publish that
-    did not end (a kill before its request), goes back to `ran`: its checks must pass first."""
-    if not conductpush.published(flow, sid, step, story['run_session']) \
-            or conductpush.newer(flow, step):
+    """The stage `merge` (fields: more fields of the same write), or `ran` for a story `behind`."""
+    if conductpush.behind(flow, sid, step, story['run_session']):
         return publish_again(flow, sid, story)
     conductrec.update_story(flow, sid, stage='merge', **fields)
     note(flow, f'story {sid} can merge', why)
@@ -365,11 +365,12 @@ def merge_story(flow, sid):
 def merge_stage(conductor, sid, step, story, info):
     """The stage `merge`: merge the published commit. A conflict goes to the fix cycle until its
     decision settles. A conflict that the user resolved and published merges with no decision. The
-    user can also push a commit while a question of this stage waits: it goes back to `ran`."""
+    story can be `behind`: a push while a question waits, or a publish of a fix that did not end."""
     flow, entry = conductor.flow, conductfix.entry_of(story, MERGE)
     open_cycle = conductfix.used(entry) or entry['exhausted']
     # a merge that a kill stopped (`merging`) goes on with its own commit
-    if not open_cycle and step.get('state') != 'merging' and conductpush.newer(flow, step):
+    if not open_cycle and step.get('state') != 'merging' \
+            and conductpush.behind(flow, sid, step, story['run_session']):
         return publish_again(flow, sid, story)
     if not open_cycle and not (
             conflicted(step) and step.get('conflict_sha') == step.get('published_sha')):

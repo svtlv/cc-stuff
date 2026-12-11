@@ -23,6 +23,7 @@ from autopilot_driver import (  # noqa: E402
 import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
 
 CI, MERGE, FIXED, WAIT = conductfix.CI, conductfix.MERGE, conductfix.FIXED, conductfix.WAIT
+USER = conductfix.USER
 Killed = fail_tests.story_tests.Killed
 PR = 'https://github.com/o/r/pull/7'
 RUN = '20261210-120000-run-s1'
@@ -203,6 +204,26 @@ class Fixed(FixCase):
                     self.assertEqual((rec['outcome'], rec['problem'], rec['driver_question']),
                                      ('gave-up', problem, None))
                 self.assertEqual((len(self.decisions(event)), self.asks), (2, [event]))
+
+    def test_checks_that_need_the_user_start_no_attempt_and_ask_nothing(self):
+        for result in ('manual', 'closed'):
+            with self.subTest(result=result):
+                conductfix.renew(self.flow, '1', CI)
+                ref, count = self.first(), len(self.decisions())
+                self.checks = {'result': result}
+                self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+                self.assertEqual((self.handle(), self.handle()), (USER, USER))
+                rec = self.decision(ref)
+                self.assertEqual((rec['outcome'], rec['problem'], rec['driver_question']),
+                                 ('gave-up', result, None))
+                self.assertEqual((len(self.decisions()), self.asks), (count, []))
+
+    def test_try_the_decision_again_sees_checks_that_need_the_user(self):
+        ref = self.first()
+        self.gives_up(ref, RETRY)
+        self.checks = {'result': 'manual'}  # a fix of the user, with a manual job
+        self.assertEqual(self.handle(), USER)
+        self.assertEqual((self.decisions(), self.asks), ([ref], []))
 
     def test_the_checks_of_a_fix_get_one_lookup_each_poll_time(self):
         ref, seen = self.first(), []

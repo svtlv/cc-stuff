@@ -29,6 +29,10 @@ NOT_FINAL = ('pending', 'lookup')
 # the reason classes of a `fixed` that the real state refutes: `decide` asks no driver question,
 # because the caller starts the next attempt or asks its own question (`conductfix`)
 REFUTED = ('checks', 'no-merge')
+# the results of the checks of a fix that only the user can change: no check failed, so no attempt
+# follows, and the caller asks its own question
+NEEDS_USER = ('manual', 'closed')
+NO_QUESTION = REFUTED + NEEDS_USER
 
 
 def subject_path(rec):
@@ -129,17 +133,19 @@ def checks_pass(rec, _result):
     `ciwait.NO_CHECKS_S` of the end of the model (the host has not started the checks of the
     fix yet), are not final (`pending`). Checks that fail within `ciwait.POLL_S` of the end can
     be the old checks of the head before the push: not final either. A failed lookup (the
-    network, a time limit) is not final (`lookup`)."""
+    network, a time limit) is not final (`lookup`). A result that is no pass and no failure is its
+    own reason class (NEEDS_USER)."""
     found = ciwait.look_up(rec['subject']['pr'], rec.get('folder'))
     if found is None:
         return False, 'lookup'
     now = common.now()
     end = (rec.get('starts') or [{}])[-1].get('end') or now
-    if not ciwait.advance({'t': end}, found, now).get('result'):
-        return False, 'pending'
-    if ciwait.allows_merge({'checks': found}):
+    result = ciwait.advance({'t': end}, found, now).get('result')
+    if result in ciwait.MERGEABLE:
         return True, None
-    return False, 'pending' if now - end < ciwait.POLL_S else 'checks'
+    if not result or now - end < ciwait.POLL_S:
+        return False, 'pending'
+    return False, result if result in NEEDS_USER else 'checks'
 
 
 def merged(rec, _result):

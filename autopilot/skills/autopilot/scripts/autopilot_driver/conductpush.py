@@ -9,9 +9,10 @@ request on the host. So `conductend` merges only when the three places have the 
                                                               ▼
                                   `fast_forward`: take it into the story worktree
 
-Note: a story with another commit in one of the two places (`newer`) goes back to the stage
-`ran`. There `conductend` publishes the newer commit and waits for its checks. A commit that the
-epic on the remote already has (`in_epic`) is no newer one.
+Note: a story with another commit in one of the two places (`newer`), or with a publish that did
+not end (`published`), is `behind`: it goes back to the stage `ran`. There `conductend` publishes
+the newest commit and waits for its checks. A commit that the epic on the remote already has
+(`in_epic`) is no newer one.
 
 Rules:
 - The user can push a fix from another clone while a question waits. Then the checks pass for
@@ -96,6 +97,13 @@ def newer(flow, step):
     if pushed_elsewhere(flow, step):
         tips.append(remote_tip(flow, step))
     return any(not tip or not in_epic(flow, tip) for tip in tips)
+
+
+def behind(flow, sid, step, session):
+    """True when the published commit of the story cannot merge yet: the story has a commit that no
+    publish recorded, also one that is only on the remote, or its publish did not end (a kill or a
+    time limit before its request). The story goes back to `ran`: its checks must pass first."""
+    return not published(flow, sid, step, session) or newer(flow, step)
 
 
 def offline(flow, what, problem):
