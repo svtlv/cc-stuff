@@ -37,8 +37,8 @@ Rules:
   user resumes does it. Ticked work with no commit is `uncommitted`, each other one
   `resume-failed`. A busy lock or a flow that stops refuses nothing: the next pass looks again.
 
-Layer: it imports `changes`, `common`, `conductfail`, `conductheal`, `conductprompt`, `conductrec`,
-`control`, `decide`, `decidejob`, `flows`, `guard`, `journal`, `questions`, `resumematch`,
+Layer: it imports `changecheck`, `changes`, `common`, `conductfail`, `conductheal`, `conductprompt`,
+`conductrec`, `control`, `decide`, `flows`, `guard`, `journal`, `questions`, `resumematch`,
 `sessions` and `uncommitted`. Only `changerun` imports it.
 """
 import contextlib
@@ -48,8 +48,8 @@ from pathlib import Path
 import sys
 
 from . import (
-    changes, common, conductfail, conductheal, conductprompt, conductrec, control, decide,
-    decidejob, flows, guard, journal, questions, resumematch, sessions, uncommitted)
+    changecheck, changes, common, conductfail, conductheal, conductprompt, conductrec, control,
+    decide, flows, guard, journal, questions, resumematch, sessions, uncommitted)
 
 PHASES = ('committed', 'resuming')  # the phases of a batch that this module handles
 # the resume did not start the run (ValueError: a runner config that nobody can read)
@@ -179,9 +179,8 @@ def start(session, step, story, work):
         raise
     except FAILED as exc:
         problem = conductprompt.problem_of(exc, out.getvalue())
-        if decidejob.secret_in(f'{out.getvalue()}\n{problem}',
-                               decidejob.known_secrets(meta['repo'])):
-            # it can name a flag of the runner: not in the flow log, and not in conductor.log
+        if changecheck.may_hold_secret(f'{out.getvalue()}\n{problem}', meta['repo']):
+            # it can name a flag of the runner or a heading of the plan: not in the flow log, and not in conductor.log
             problem, out = f'AP resume {session} shows the error', io.StringIO()
         return 'uncommitted' if uncommitted.resume_block(meta) else 'resume-failed', problem
     finally:

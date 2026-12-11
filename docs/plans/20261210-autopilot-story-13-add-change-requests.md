@@ -291,6 +291,11 @@ Note from Task 9:
 - No new backlog item. Task 9 did not run the kill file again (Task 8 ran it); CI runs it on the pull request.
 - Merge with Story 12: its text in `driver.md` says that each event but `plan-change` has the skill text. After the merge, each event has it.
 
+Note from the code review:
+- The checks of the revised plan are in the new module `changecheck.py`, because `changerun.py` was at 592 lines. The names `problem_of` and `changed_task` in the notes above are there now.
+- A batch that ends early puts the old plan back only after its decision model stopped. A quiet flow waits up to 90 s for that (`conductor.END_WAIT_S`).
+- Each skipped task needs its own new `Skipped:` note. A full reason that can hold a secret is not kept in the flow log.
+
 ## Post-Completion
 - Story 9 reads the stored change text (`changes.pending`) for the routed brief of later starts.
 - Story 14 turns `driver_steps` on and rewrites `control.md` and `plan-revision.md`.

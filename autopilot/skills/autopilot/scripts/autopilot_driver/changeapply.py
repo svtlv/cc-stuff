@@ -28,7 +28,8 @@ Rules:
 - A batch (`phase` of the map is set) owns its story: `owns` keeps the stages of `conductstory` off
   it, so a run that the batch stopped gets no `run-stopped` question. The batch ends with no result
   when the flow or the story leaves its run (`holds`): its open changes are routed again. A flow
-  that is `stopped` already ends its batches too, so no half edit stays in a plan.
+  that is `stopped` already ends its batches too, so no half edit stays in a plan. A batch whose
+  model may still run does not end: `route` gives True, and the caller comes again.
 - TEXT writes the final line before the plan starts, and `plancmd.start_plan` reads the record at
   each start (`changes.story_block`). So a kill between them, a second try and a new plan of the
   story all give the same text.
@@ -156,13 +157,14 @@ def holds(flow_state, step_state, stage):
 def route(conductor, rec, info):
     """One pass over the open changes of the flow: the final line of each change that its story can
     not get, and one step of the path of each other one. A stopped or done flow gets no line; a
-    stopped one ends its batches."""
-    flow, state = conductor.flow, (info or {}).get('state')
+    stopped one ends its batches. True when a batch could not end yet (its model may still run):
+    its changes stay as they are, and one more pass has to end it."""
+    flow, state, again = conductor.flow, (info or {}).get('state'), False
     if not info or state == flows.DONE:
-        return
+        return again
     found = {view['id']: view for view in changes.views(flow)}
     if not found:
-        return  # no change request: no write and no read of a session
+        return again  # no change request: no write and no read of a session
     stopped = state == 'stopped'
     rec = (rec or {}) if stopped else expand(flow, rec, info, found)
     for sid, step in (info.get('steps') or {}).items():
@@ -178,6 +180,9 @@ def route(conductor, rec, info):
         batch = entry['phase'] is not None
         if batch and not holds(state, step_state, stage):
             left = changerun.abandon(flow, sid, step, story, entry, left)
+            if left is None:
+                again = True
+                continue
             changerun.release(flow, sid)
             batch = False
         if stopped:
@@ -198,6 +203,7 @@ def route(conductor, rec, info):
                 RUN: to_run}.get(path)
         if take:
             take(conductor, info, sid, left)
+    return again
 
 
 def expand(flow, rec, info, found):

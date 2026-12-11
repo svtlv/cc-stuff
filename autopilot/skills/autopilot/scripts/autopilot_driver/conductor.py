@@ -67,6 +67,9 @@ from .watch import answer_pending
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
 LOCK = conductrec.PROCESS_LOCK  # held while the process runs
 POLL_S = float(os.environ.get('AUTOPILOT_CONDUCT_POLL_S', 2))
+# how long a quiet flow waits for the model of a change request that does not stop yet: longer than
+# `sessions.REGISTER_WAIT_S`, the time in which a supervisor may still register
+END_WAIT_S = 90
 MAX_RESTARTS = 2                # the default of `design create`
 FORMAT_EVENT = 'design-format'
 RESULT_EVENT = 'design-written'  # the event of the result line of a design session
@@ -193,7 +196,7 @@ class Conductor:
             if rec.get('design_session'):  # stop --after-task: the session can still wait
                 conductprompt.unhold(self.flow, guard.newest(rec['design_session']), rec)
             conductstory.unhold(self.flow, rec)
-            changeapply.route(self, rec, info)  # a stopping flow refuses its open changes
+            self.end_changes()  # a stopping flow refuses its open changes
             return self.result('quiet', reason=f"the flow is {(info or {}).get('state')}")
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
@@ -483,10 +486,20 @@ class Conductor:
             flowcmd.stop_flow(self.flow, by='autopilot', reason=reason)
         except (flows.FlowError, common.LockTimeout) as exc:
             note(self.flow, 'the conductor could not stop the flow', common.one_line(exc))
-        info = flows.load_flow(self.flow)
-        if (info or {}).get('state') in flows.QUIET_STATES:  # no later pass ends a batch of changes
-            changeapply.route(self, conductrec.read(self.flow), info)
+        self.end_changes()
         return self.result('stopped', reason=reason)
+
+    def end_changes(self):
+        """End the batches of change requests of a quiet flow: no later pass does it. A model that
+        does not stop in END_WAIT_S keeps its batch in the record, and its plan stays as it is."""
+        end = time.monotonic() + END_WAIT_S
+        while True:
+            info = flows.load_flow(self.flow) or {}
+            if info.get('state') not in flows.QUIET_STATES \
+                    or not changeapply.route(self, conductrec.read(self.flow), info) \
+                    or time.monotonic() >= end:
+                return
+            time.sleep(POLL_S)
 
 
 def idle_reason(flow, info):

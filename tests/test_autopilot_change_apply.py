@@ -108,7 +108,7 @@ class RouteCase(story_tests.StoryCase):
 
     def route(self):
         info = flows.load_flow(self.flow)
-        self.assertIsNone(changeapply.route(self.conductor, self.record(), info))
+        self.assertFalse(changeapply.route(self.conductor, self.record(), info))
 
     def taken(self):
         """One pass with a mock of each path: [(path, story, change ids)]."""

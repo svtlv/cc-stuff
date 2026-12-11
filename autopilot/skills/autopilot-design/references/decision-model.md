@@ -259,7 +259,7 @@ or changes the rules below.
    |---|---|
    | New work that no task covers | One new task, after the last finished task and before the first open task that needs it |
    | Other work than an open task plans | Revise that open task |
-   | An open task is not wanted any more | Check its boxes and add a note line: `Skipped: <why>, change request <id>`. With no new note, the driver refuses the change |
+   | An open task is not wanted any more | Check its boxes and add a note line under that task: `Skipped: <why>, change request <id>`. Each such task needs its own new note, else the driver refuses the change |
    | Work that a task covers already | Add one note line under that task: `Note: covers change request <id>`. Change no box |
    | Other work than a finished task did | One new task that changes it. The finished task stays as it is |
 

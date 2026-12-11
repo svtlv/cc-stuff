@@ -189,7 +189,8 @@ def finish(conductor, info):
     for sid, step in sorted(((info or {}).get('steps') or {}).items()):
         if sid in stories:
             end_stage(flow, sid, conductrec.story({'stories': stories}, sid), step)
-    changeapply.route(conductor, conductrec.read(flow), info)  # a story merged in this pass
+    if changeapply.route(conductor, conductrec.read(flow), info):  # a story merged in this pass
+        return None  # a model of its batch may still run: the next pass comes here again
     if not conductprompt.logged(flow, kind='note', text=STORIES_RAN):
         note(flow, STORIES_RAN, 'every story is done, failed or blocked in flow.json')
     conductrec.update(flow, state='done', step='done')
