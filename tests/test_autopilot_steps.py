@@ -2824,6 +2824,7 @@ class FinalPullRequest(EpicRepo):
         info = self.flow_json(flow)
         self.assertEqual((out['draft'], out['flow_done'], info['state']), (True, False, 'active'))
         self.assertIs(info['epic']['published_all'], False)
+        self.assertEqual(info['epic']['published_waiting'], ['1', '2', '3'])
         self.assertFalse(flowdone.epic_published(info))
         out = steps.publish_epic(flow)  # the next publish has every story: the request is ready
         info = self.flow_json(flow)

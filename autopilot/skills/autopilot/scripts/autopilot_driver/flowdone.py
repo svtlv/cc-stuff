@@ -71,11 +71,18 @@ def epic_published(info):
     """True when the pull request of the epic has every merge: its last publish came after the last
     merge. The request of an earlier publish can be a draft that misses the later stories, also when
     a merge came before the save of the request (`published_all`: every story was done when the
-    publish held git_lock; a record with no such field is judged by its times)."""
+    publish held git_lock). A draft that waited for stories (`published_waiting`) is the end when
+    none of them is done now: a failed or blocked story ends the flow. A record with no such field
+    is judged by its times."""
     epic = info.get('epic') or {}
-    merged = max((s.get('merged_at') or 0 for s in (info.get('steps') or {}).values()), default=0)
-    return bool(epic.get('pr')) and epic.get('published_all') is not False \
-        and (epic.get('published_at') or 0) >= merged
+    steps = info.get('steps') or {}
+    merged = max((s.get('merged_at') or 0 for s in steps.values()), default=0)
+    if epic.get('published_all') is False and (
+            epic.get('published_waiting') is None
+            or any((steps.get(sid) or {}).get('state') == 'done'
+                   for sid in epic['published_waiting'])):
+        return False
+    return bool(epic.get('pr')) and (epic.get('published_at') or 0) >= merged
 
 
 def keep_open(flow, info):

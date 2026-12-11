@@ -450,7 +450,8 @@ def publish_epic(flow, body=None, title=None):
         if pr:
             # `waiting` was read under git_lock: a merge in the gap before this write cannot make a
             # draft count as the publish of every story
-            info['epic'].update(pr=pr['url'], published_at=now(), published_all=not waiting)
+            info['epic'].update(pr=pr['url'], published_at=now(), published_all=not waiting,
+                               published_waiting=waiting)
             done = not waiting and close_epic(info)
     return {'flow': flow, 'epic': branch, 'base': base, 'pushed': pushed, 'pr': pr,
             'skipped': skipped, 'not_done': waiting, 'flow_done': done, 'design': design,

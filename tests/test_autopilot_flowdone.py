@@ -74,6 +74,16 @@ class Finished(unittest.TestCase):
         late = dict(early, epic={'pr': PR, 'published_at': 30.0})
         self.assertTrue(flowdone.flow_finished(late))
 
+    def test_a_draft_that_waited_for_a_story_that_failed_is_the_end(self):
+        """The record of the real publish: `published_all` is False, and the story never merges."""
+        epic = {'pr': PR, 'published_at': 30.0, 'published_all': False, 'published_waiting': ['2']}
+        steps = {'1': {'state': 'done', 'merged_at': 20.0}, '2': {'state': 'failed'}}
+        self.assertTrue(flowdone.flow_finished(dict(self.COMPLEX, epic=epic, steps=steps)))
+        merged = dict(steps, **{'2': {'state': 'done', 'merged_at': 25.0}})
+        self.assertFalse(flowdone.flow_finished(dict(self.COMPLEX, epic=epic, steps=merged)))
+        old = dict(epic, published_waiting=None)
+        self.assertFalse(flowdone.flow_finished(dict(self.COMPLEX, epic=old, steps=steps)))
+
     def test_a_flow_with_work_left_is_not_finished(self):
         work = dict(self.COMPLEX, steps={'1': {'state': 'queued'}})
         for info in (work, dict(self.COMPLEX, epic={}), dict(self.SIMPLE, publish=None), {}):
