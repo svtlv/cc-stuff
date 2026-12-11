@@ -81,6 +81,8 @@ class RunCase(apply_tests.RouteCase):
 
     def setUp(self):
         super().setUp()
+        # Git on Windows can write CRLF (core.autocrlf) when it brings a file back
+        git(self.repo, 'config', 'core.autocrlf', 'false')
         conductrec.update(self.flow, step='stories')
         self.resumed, self.failures = [], []  # the resumed runs; the next launches that fail
         patcher = mock.patch.object(sessions, 'launch_reserved', self.launch_reserved)
