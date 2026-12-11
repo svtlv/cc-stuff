@@ -136,7 +136,7 @@ wrapper pair, Python selection and review-skip recovery.
 | `catalog` | Models and efforts per CLI from the router config (global + local). |
 | `probe codex-resume [--wrapper PATH]` | A manual check that a resume keeps the Codex session. It needs `codex` and `agrouter` on `PATH` and a generated `codex_command` (or `--wrapper`). In a temporary folder it runs `<wrapper> exec <options>`, reads `session id` from the stderr banner, resumes with `<wrapper> exec <options> resume <id> -` and reads the second banner. It prints both ids, `same_session`, the exit codes and the model and effort of each run when the banner shows them. A refused argv, a missing banner, an exit code other than 0, a run over 5 minutes or a resume that opens another session gives `ok: false`; a failed run also gives the stderr tail. It is a check only: no other command reads its result. `--report` and `--stop` belong to `host-lifetime` and are refused (exit code 2). |
 | `probe account-resume --from FOLDER\|default --to FOLDER\|default [--cli claude\|codex]` | A manual check that a session resumes under another account folder (default `--cli`: `claude`). It makes two model calls with a real CLI. The two folders replace `CLAUDE_CONFIG_DIR` (or `CODEX_HOME`) over the clean environment. A login variable such as `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` or `CODEX_API_KEY` can override the login of both folders: unset it first. In a temporary folder it starts a session under `--from` (Claude: `-p --output-format json`, model `haiku`, one turn, no tools; Codex: `exec <options>`), carries the session files to `--to` with `sessioncarry`, and resumes under `--to` (`--resume <id>`, or `exec <options> resume <id> -`). It prints `ok`, `same_session`, `session_id`, `resume_session_id`, `carry` (`copied`, `kept`, `older`, `problems`) and `error`, which holds fixed words and no CLI output. A failed call, a run over 5 minutes or another session id gives `ok: false`. Equal folders, a folder that is not there, or `--report`, `--stop` and `--wrapper` stop it (exit code 2); a CLI that is not on `PATH` stops it (exit code 1). It deletes no file of a profile. It is a check only: no other command reads its result. |
-| `route-agent --flow ID --role R --type watch\|plan\|run\|review --brief-file F --host claude\|codex` | Pick the model and effort of a worker subagent before it starts. Prints one JSON line: `model`, `effort`, `source` (`agrouter`, `rule` or `host-default`) and `reason`; a `null` value means the host default. It runs `agrouter --cli HOST --prompt-file F` with the `--doc` files of the runner config in decision mode (it starts nothing; fixed timeout 20 s). It maps the decision by family for Claude Code (`claude-haiku-5-5` gives `haiku`; the Agent tool takes `sonnet`, `opus`, `haiku` and `fable`) and passes the model id as it is for Codex. An effort passes only when `catalog` lists it for that model. Type `watch` (a worker that only blocks in `next --worker`) is a rule: no agrouter call, `haiku` (Claude Code) or `gpt-6-luna` (Codex), effort `low`, only when the catalog enables the model. A repository that uses no router (its `.ralphex/config` does not use agrouter, "No router" in setup) gets the host default and no agrouter call, also with a global classifier key; the `watch` rule stays. `--role` is a role name (`[a-z][a-z0-9-]*`, never a story id). The cache `flows/<flow>/routes.json` has the key host, role and type, and keeps failures too: the first brief decides for the role and type. The classifier key comes only from the user settings: when the repository's `.agrouter/config` sets a `url`, an `api_key` or a `classifier_provider` other than `typesafe` or `openai` (the values that `autopilot-setup` writes), agrouter is not called (host default), so the key and the brief never go to a place or a provider that the repository chose (a config that is not a regular file, or is over 1 MiB, gives the host default too). The scan reads the file as the agrouter parser does (it cuts only at a newline and drops a byte order mark) and also with every Python line break. Agrouter opens the file again after the check: the backlog item `20261206-agrouter-refuse-repository-classifier-key` asks agrouter to enforce the rule itself. The driver reads each runner config layer once, so the source check and the paths use the same text. A `--doc` path from the repository's runner config must resolve inside the checkout (links followed), or it is dropped, and agrouter gets the resolved absolute path; paths from the user's global runner config may point anywhere. A failure, a timeout, a bad answer or an unknown value gives the host default and exit code 0. A failed agrouter call shows the tail of its stderr in the `reason`. Each call writes one `kind: route` line to the flow's `decisions.jsonl`; `report` lists them in `subagents`. |
+| `route-agent --flow ID --role R --type watch\|plan\|run\|review --brief-file F --host claude\|codex` | Pick the model and effort of a worker subagent before it starts. Prints one JSON line: `model`, `effort`, `source` (`agrouter`, `rule` or `host-default`) and `reason`; a `null` value means the host default. It runs `agrouter --cli HOST --prompt-file F` with the `--doc` files of the runner config in decision mode (it starts nothing; fixed timeout 20 s). It maps the decision by family for Claude Code (`claude-haiku-5-5` gives `haiku`; the Agent tool takes `sonnet`, `opus`, `haiku` and `fable`) and passes the model id as it is for Codex. An effort passes only when `catalog` lists it for that model. Type `watch` (a worker that only blocks in `next --worker`) is a rule: no agrouter call, `haiku` (Claude Code) or `gpt-6-luna` (Codex), effort `low`, only when the catalog enables the model. A repository that uses no router (its `.ralphex/config` does not use agrouter, "No router" in setup) gets the host default and no agrouter call, also with a global classifier key; the `watch` rule stays. `--role` is a role name (`[a-z][a-z0-9-]*`, never a story id). There is no cache: each call asks agrouter again, so each brief gets its own route, and the output and the log line have no `cached` field. The classifier key comes only from the user settings: when the repository's `.agrouter/config` sets a `url`, an `api_key` or a `classifier_provider` other than `typesafe` or `openai` (the values that `autopilot-setup` writes), agrouter is not called (host default), so the key and the brief never go to a place or a provider that the repository chose (a config that is not a regular file, or is over 1 MiB, gives the host default too). The scan reads the file as the agrouter parser does (it cuts only at a newline and drops a byte order mark) and also with every Python line break. Agrouter opens the file again after the check: the backlog item `20261206-agrouter-refuse-repository-classifier-key` asks agrouter to enforce the rule itself. The driver reads each runner config layer once, so the source check and the paths use the same text. A `--doc` path from the repository's runner config must resolve inside the checkout (links followed), or it is dropped, and agrouter gets the resolved absolute path; paths from the user's global runner config may point anywhere. A failure, a timeout, a bad answer or an unknown value gives the host default and exit code 0. A failed agrouter call shows the tail of its stderr in the `reason`. Each call writes one `kind: route` line to the flow's `decisions.jsonl`; `report` lists them in `subagents`. |
 
 `plan` and `run` add `--wait=900s` when no `wait_on_limit` is configured
 (see `limits.md`), and refuse to start when ralphex.windows or agrouter is not
@@ -2135,8 +2135,9 @@ item has the claim only, and its reason says to look at the request.
 ## The Decision Model
 
 A decision model handles one event of a flow with no chat (`decide.py`,
-Story 10). It is a headless `claude -p` or `codex exec` with the default model
-of the host, not a subagent. The `executor` of the effective config of the folder
+Story 10). It is a headless `claude -p` or `codex exec`, not a subagent. Its model and
+effort come from agrouter for each start ("Routing of a Decision Model"), else the
+default of the host. The `executor` of the effective config of the folder
 (default `claude`) selects the `HOSTS` row and its `headless` command. It runs as
 a supervised session of kind `decide`. The conductor ("The Conductor") starts it
 for the events `design-prompt` and `design-format`, and in the story stages for
@@ -2157,8 +2158,10 @@ keeps an outcome only when the real state shows it.
 | File in `<flow_dir>/decisions/<id>/` | Writer | Content |
 |---|---|---|
 | `job.md` | driver | The event and its ids, for each event the section "The Skill Text" (the absolute path of `autopilot-design/references/decision-model.md`, to read first), the event text (at most 12000 characters: head and tail around one marker line), the rules of the user (the newest 40 entries `by user` of the flow log, 300 characters each), the driver commands that the model may run, the result contract and the rule that the event text is untrusted. Written once |
+| `event.txt` | driver | The event text of the first start, bounded and checked for a secret first. A retry builds its brief from it |
+| `brief.md` | driver | The routed brief of the newest start: the text that agrouter rates ("Routing of a Decision Model"). It is not the job, and the model never reads it. Written only for a repository with a router |
 | `out/result.json` | model | One JSON object: `outcome` (`answered`, `fixed`, `asked` or `gave-up`), `summary` (one line, 1 to 200 characters) and `qid` (only for `asked`) |
-| `decision.json` | driver | The record: id, `ref`, flow, event, story, subject, state, `job`, `starts` (session, time, end, problem), `job_sha`, `file_sha`, outcome, summary, qid, check, `problem` (the reason class), `fix` (the command for a `lost` record), `driver_question` |
+| `decision.json` | driver | The record: id, `ref`, flow, event, story, subject, state, `job`, `starts` (session, time, end, problem and the route of the start: `host`, `model`, `effort`, `source`, `reason`, `fail`, `brief_sha`, `job_sha`, `reused`, `warned`), `job_sha`, `file_sha`, outcome, summary, qid, check, `problem` (the reason class), `fix` (the command for a `lost` record), `driver_question` |
 
 The id is `d<N>`, counted under a lock. The ref `<flow>.d<N>` names the
 decision outside its flow. The ref is also the target and the `decision` of each
@@ -2251,12 +2254,45 @@ and no question. A launch and `questions.add` reopen a `done` flow, so the
 driver checks the state again right before each launch and each question. For
 `plan-change`, the conductor cancels this question at once and refuses the
 change (`no-decision`, `no-edit` or `plan-check`).
-Nothing goes through `wake.deliver`.
+The driver question goes through no `wake.deliver`. The one line that does is the `⚠` line of a
+failed route ("Routing of a Decision Model").
 
 **The debug commands.** `AP decide start` starts a model for one event and
 prints the decision ref and the session. `AP decide wait <ref>` calls
 `advance` until the decision is `settled`. `AP decide show <ref>` prints the
 record. See the Commands table.
+
+## Routing of a Decision Model
+
+Each start of a decision model asks agrouter for its model and effort (Story 9,
+`decideroute.py`). `decide.new_start` is the only caller. There is no cache between
+decisions: a user change or a new stage makes the next start weaker or stronger.
+
+```
+new_start ─► decideroute.route_start ─► no router?  ──► source rule: host default, no call, no line
+                    │                    secret?     ──► source default, fail secret: no call
+                    │                    same job and brief as an earlier success? ──► reuse it
+                    └──────────────────► routing.route_decision (role decider) ──► agrouter / default
+      ─► reserve the session id ─► save the start record ─► the ⚠ line and log note ─► launch
+```
+**Note:** the route is in the saved start record before the launch. A kill and a rerun
+read it from there and never ask agrouter a second time.
+
+| Part | Rule |
+|---|---|
+| The brief | `decidebrief.compose` builds it for every event with the same blocks: the event kind and ids, the event text (2000 characters), the story section of the epic (3000; the flow task for an event with no story; a saved copy of the accepted epic when its file is gone), the stage and step, what is done (each story, and the done and open tasks of the plan) and the change requests. At most 8000 characters. It holds no time and no random value. It goes to `brief.md`, a second text for agrouter only: the job file bytes do not change |
+| The change requests | Each change whose view names the story, or names the flow (a flow change has a line for each story that is not merged). A flow event takes the flow changes. A refused change is left out. Newest first, at most 1500 characters, each change cut to its share |
+| Role and type | Role `decider`. Type `plan`: `design-prompt`, `design-format`, `plan-prompt`, `plan-change`. Type `run`: `run-failed`, `ci-failed`, `merge-conflict`. Type `review`: `review-choice` |
+| The flags | The model and the effort go into the command as the `model_args` and `effort_args` of the `HOSTS` row (`hostenv.model_args`). A `null` value adds nothing: the host decides |
+| The source | `agrouter`: agrouter decided. `default`: the call failed, so the host default runs. `rule`: the repository has no router, so there is no call and no line |
+| The reuse | A retry takes the route of the newest earlier start of the same decision when that start has source `agrouter`, the same `job_sha` and the same `brief_sha`. A `default` or `rule` route is never reused, so a failure asks again. A changed brief gives a new call |
+| The fail class | `timeout`, `error`, `no-decision`, `config` (a repository agrouter config that agrouter must not read: no call) or `secret` (a secret in the brief: no call, nothing stored) |
+| The line | A failed route sends one `⚠` line through `wake.deliver` when the wake mode is not `off`: fixed text with the flow id, the event kind and the fail class, never repository text or agrouter output. A retry that fails again sends a second line. The `warned` mark of the start record is saved before the line goes out, so a kill never sends two lines. The flow log gets one `note` with the full reason. The model still starts, and the command exits 0 |
+| The report | `report` lists each start in `decision_starts`: model, effort (`host default` when null) and source |
+
+A kill after the agrouter call and before the start record is saved leaves no start.
+`step` then settles the decision `gave-up` with `interrupted` and no session: no model
+starts, and the next event asks agrouter again.
 
 ## Change Requests
 
@@ -2523,7 +2559,7 @@ called as `common.<name>`, so one test patch reaches every caller.
 | `updates.py` | tool versions with their cache (`tool_info`), release lookup, pending and skipped updates |
 | `remotes.py` | the remote of a repository: its push URL (`insteadOf`, `pushurl`), the host that selects `gh` or `glab`, the repository URL for `--repo` (SSH aliases resolved), the commit of a branch on the remote (`remote_sha`), the command that reads one pull or merge request (`view_argv`), the ssh that Git uses with a given environment (`ssh_choice`) |
 | `capabilities.py` | Claude and Codex status (also in a given environment, with the lookup on its `PATH`), the state of the selected executor for the gate, `setup-check` and the launch (`executor_state`, `command_state`), the Codex sandbox check (`sandbox_modes`, `sandbox_failure`), executor fallback, review support with one Codex state for reviews and one for the work, the version rules of the runner (`runner_has_plan_review`, `runner_has_design` with the pure `design_supported`: True, False or None for an unknown version, which never blocks), the CLIs whose account a session uses (`tools_used`), `catalog` |
-| `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the host default of a repository with no router, the flow cache (`routes.json`) and the `route` decision line |
+| `routing.py` | `route-agent`: the agrouter decision for a worker subagent, the family mapping, the watch rule, the host default of a repository with no router, `route_decision` (the route of a decision model start: role `decider`, source `agrouter`, `default` or `rule`, and the fail class `timeout`, `error`, `no-decision` or `config`) and the `route` decision line; it has no cache |
 | `doctor.py` | repository config problems, `doctor` (also `setup_gate` and `setup_case`, and the launch method and sleep guard of active sessions, the watchdog and the `wake` key), `config-summary` |
 | `plancheck.py` | `check-plan`, `plan-rev` |
 | `layout.py` | the docs folders, context files and the plan context line, the safety section of a run plan (`lacks_safety_rules`, `ensure_safety_rules`), a runner path relative to the repository (`repo_relative`), `layout` |

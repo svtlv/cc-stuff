@@ -311,6 +311,17 @@ One row has these fields. Only the first two are necessary:
 | `model_args` | The flags that pick the model of a decision model, with `{}` for the model, such as `('--model', '{}')`. The driver adds them when agrouter decides a model |
 | `effort_args` | The flags that pick its effort, with `{}` for the effort, such as `('--effort', '{}')` |
 
+The decision model of each built-in host (`headless`, and the flags of `model_args` and `effort_args`):
+
+| Host | Command | Model flags | Effort flags |
+|---|---|---|---|
+| Claude Code | `claude -p` | `--model M` | `--effort E` |
+| Codex | `codex exec` | `-m M` | `-c model_reasoning_effort="E"` |
+
+**Note:** the driver adds a flag only for a model or effort that agrouter chose and that is a plain word. A `null`
+value, or a host with no such field, adds nothing, so the host default runs ("Routing of a Decision Model" in
+`driver.md`).
+
 ```python
 Host('my-host', markers=('MY_HOST',), session_id='MY_HOST_CHAT', removed=('MY_HOST_*',))
 ```

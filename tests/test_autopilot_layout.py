@@ -496,7 +496,8 @@ class RouteAgentDocs(unittest.TestCase):
         text = self.text('orchestrator.md')
         self.assertIn('briefs/<label>.md', text)
         self.assertIn('never a story id', text.replace('\n', ' '))
-        self.assertIn('first brief decides', text.replace('\n', ' '))
+        self.assertIn('There is no cache', text.replace('\n', ' '))
+        self.assertNotIn('first brief decides', text.replace('\n', ' '))
         self.assertIn('--timeout 60', text)
         self.assertIn('does not apply', text.replace('\n', ' '))
 
