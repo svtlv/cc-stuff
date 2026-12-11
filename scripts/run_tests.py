@@ -58,6 +58,8 @@ INTEGRATION = (
 ALONE = (
     # a lease that a thread must renew within 1.5 s: a busy machine can stop the thread for longer
     'test_autopilot_flowwatch.LongCommands',
+    # a child process must print its line within 3 s: on a busy machine Python can start later
+    'test_run_tests.RunTests',
 )
 
 

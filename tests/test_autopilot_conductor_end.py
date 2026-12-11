@@ -9,6 +9,7 @@ the story stages, and the fake decision launch with a fake `claude` on the progr
 removes the test-only variable AUTOPILOT_END_STAGES, so the end stages run. `wake.deliver` records
 each call: there must be none.
 """
+import contextlib
 import io
 import json
 import os
@@ -127,6 +128,8 @@ class EndCase(fail_tests.FailCase):
 
     def fake_remote_sha(self, folder, remote, branch):
         """The commit of a story branch on the remote: what the last publish pushed."""
+        if branch == EPIC['branch']:
+            return ''
         [step] = [s for s in flows.load_flow(self.flow)['steps'].values()
                   if s.get('branch') == branch]
         return step.get('published_sha') or ''
@@ -241,6 +244,14 @@ class EndCase(fail_tests.FailCase):
 
     def notes(self, text):
         return self.flow_entries(kind='note', text=text)
+
+    def network_off(self):
+        """The network to the remote of the epic is off inside this context."""
+        at = (self.tmp.name, 'origin', 'https://github.com/o/r.git')
+        off = contextlib.ExitStack()
+        off.enter_context(mock.patch.dict(os.environ, {'AUTOPILOT_NET_CHECK': 'off'}))
+        off.enter_context(mock.patch.object(conductpush, 'epic_remote', return_value=at))
+        return off
 
     def cycle(self, event, sid='1'):
         return conductfix.entry_of(self.story(sid), event)
@@ -427,11 +438,11 @@ class Publishes(EndCase):
         run = self.ran()
         flows.record_step(self.flow, '1', published_sha='s', pr=request('1'),
                           published_session=run, published_status='done')
-        self.assertTrue(conductend.published(self.flow, '1', self.step_info(), run))
+        self.assertTrue(conductpush.published(self.flow, '1', self.step_info(), run))
         ops = journal.ops_dir(flow=self.flow)
         for key, open_op in (('3', False), ('1', True)):
             common.write_json(ops / f'publish-{key}.json', {'kind': 'publish', 'key': key})
-            self.assertEqual(conductend.open_op(self.flow, 'publish', '1'), open_op)
+            self.assertEqual(conductpush.open_op(self.flow, 'publish', '1'), open_op)
         self.advance()
         self.assertEqual(len(self.publishes), 1)
 
@@ -443,7 +454,7 @@ class Publishes(EndCase):
                               ({'published_status': 'stopped'}, False),
                               ({'pr': None, 'pr_skipped': publish.NO_TOOL}, True)):
             with self.subTest(change=change):
-                self.assertEqual(conductend.published(self.flow, '1', {**good, **change}, 'r1'),
+                self.assertEqual(conductpush.published(self.flow, '1', {**good, **change}, 'r1'),
                                  skips)
 
     def test_a_refused_publish_asks_and_try_again_publishes_again(self):
@@ -464,6 +475,19 @@ class Publishes(EndCase):
         self.assertIsNone(self.story()['ask'])
         self.advance()
         self.assertEqual((self.stage(), len(self.publishes)), ('ci', 2))
+
+    def test_a_lost_network_asks_nothing_and_the_publish_runs_again(self):
+        self.ran()
+        self.publish_results = [lambda: common.die('git push failed')] * 2
+        with self.network_off():
+            for count in (1, 2):
+                self.assertIsNone(self.advance())
+                self.assertEqual((self.stage(), self.story()['ask'], self.open_questions(),
+                                  len(self.publishes)), ('ran', None, [], count))
+        text = 'the network is off: the conductor tries the publish of story 1 again'
+        self.assertEqual(len(self.notes(text)), 1)  # one note for the whole outage
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes)), ('ci', 3))
 
     def test_a_flow_that_stops_during_a_refused_publish_gets_no_question(self):
         self.ran()
@@ -854,6 +878,53 @@ class PushedElsewhere(EndCase):
             self.advance()
         self.assertEqual(([m[1] for m in self.merges], len(self.publishes)), ([self.old], 1))
 
+    def test_a_fix_that_came_during_the_question_of_the_merge_is_merged(self):
+        def refused():
+            raise flows.FlowError('a lock is held')
+        self.advance()
+        self.merge_results = [refused]
+        self.advance()
+        q = self.asked('merge')
+        fix = self.user_pushes()
+        self.merges.clear()
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.merges_only(fix)
+
+    def test_a_conflict_that_the_user_resolved_elsewhere_needs_no_new_model(self):
+        self.advance()
+        self.conflicts['1'] = FILES
+        self.advance()
+        self.two_attempts(MERGE)
+        q = self.asked(MERGE)
+        fix = self.user_pushes()
+        self.merges.clear()
+        self.answer(q, TRY_AGAIN)
+        self.advance()
+        self.advance()
+        self.merges_only(fix)
+        self.assertEqual((self.states()['1'], len(self.decisions(MERGE))), ('done', 2))
+
+    def test_a_stopped_merge_goes_on_with_its_own_commit(self):
+        self.advance()
+        self.user_pushes()
+        flows.record_step(self.flow, '1', state='merging', merging_sha=self.old)
+        self.advance()
+        self.assertEqual([m[1:3] for m in self.merges], [(self.old, 'merging')])
+
+    def test_a_fix_that_the_user_merged_on_the_host_is_no_new_commit(self):
+        fix = self.user_pushes()  # the host keeps the branch after the merge of the request
+        self.assertTrue(conductpush.newer(self.flow, self.step_info()))
+        self.git(self.clone, 'push', '-q', 'origin', f"{self.branch}:{EPIC['branch']}")
+        for where in ('only on the remote', 'in the story worktree too'):
+            with self.subTest(where=where):
+                self.assertFalse(conductpush.newer(self.flow, self.step_info()))
+            self.git(self.wt, 'merge', '-q', '--ff-only', fix)
+        self.checks(state='MERGED')
+        self.advance()
+        self.assertEqual((self.stage(), len(self.publishes)), ('merge', 1))
+
     def test_a_branch_that_the_host_deleted_holds_no_merge(self):
         self.git(self.wt, 'push', '-q', 'origin', f':{self.branch}')
         self.checks(state='MERGED')
@@ -898,6 +969,17 @@ class Merges(EndCase):
         self.assertEqual(len(self.merges), 1)
         self.answer(q, TRY_AGAIN)
         self.advance()
+        self.advance()
+        self.assertEqual((self.states()['1'], len(self.merges)), ('done', 2))
+
+    def test_a_lost_network_asks_nothing_and_the_merge_runs_again(self):
+        def refused():
+            raise flows.FlowError('git push of epic/digest failed')
+        self.to_merge()
+        self.merge_results = [refused]
+        with self.network_off():
+            self.assertIsNone(self.advance())
+        self.assertEqual((self.stage(), self.open_questions()), ('merge', []))
         self.advance()
         self.assertEqual((self.states()['1'], len(self.merges)), ('done', 2))
 
@@ -1620,6 +1702,16 @@ class Epic(EndCase):
         self.assertEqual(len(self.epics), 3)
         self.assertIn('secret-base',
                       self.notes('the conductor could not publish the epic')[0]['reason'])
+
+    def test_a_lost_network_asks_nothing_and_the_epic_is_published_again(self):
+        self.last_story()
+        self.epic_results = [self.refused, lambda: {'pr': None, 'skipped': 'gh: no network'}]
+        with self.network_off():
+            self.assertIsNone(self.merge_last())
+            self.assertIsNone(self.step())
+        self.assertEqual((len(self.epics), self.open_questions()), (2, []))
+        self.goes_on()
+        self.is_done(self.step())
 
     def test_a_stop_answer_to_a_refused_publish_stops_the_flow(self):
         self.last_story()

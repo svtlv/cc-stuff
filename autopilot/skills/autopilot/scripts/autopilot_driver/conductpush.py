@@ -9,21 +9,41 @@ request on the host. So `conductend` merges only when the three places have the 
                                                               ▼
                                   `fast_forward`: take it into the story worktree
 
-Note: a story with another commit in one of the two places goes back to the stage `ran`. There
-`conductend` publishes the newer commit and waits for its checks.
+Note: a story with another commit in one of the two places (`newer`) goes back to the stage
+`ran`. There `conductend` publishes the newer commit and waits for its checks. A commit that the
+epic on the remote already has (`in_epic`) is no newer one.
 
 Rules:
 - The user can push a fix from another clone while a question waits. Then the checks pass for
   that fix, and the published commit is still the one whose checks failed.
 - `fast_forward` makes no commit and loses none. If it is not possible, the caller asks the user.
 - A remote that Git cannot read counts as another commit: no merge follows.
+- A refusal with no network asks no question (`offline`): its timer would stop the flow of a user
+  who is away. A later pass tries again.
 
-Layer: it imports `common`, `conductprompt`, `flows`, `gitlock`, `readiness`, `remotes` and
-`steps`. Its caller is `conductend`.
+Layer: it imports `common`, `conductprompt`, `flows`, `gitlock`, `journal`, `netwait`, `publish`,
+`readiness`, `remotes` and `steps`. Its caller is `conductend`.
 """
 import os
 
-from . import common, conductprompt, flows, gitlock, readiness, remotes, steps
+from . import (
+    common, conductprompt, flows, gitlock, journal, netwait, publish, readiness, remotes, steps)
+
+
+def open_op(flow, kind, sid):
+    """True while the journal of this operation of the story is open: a kill stopped it."""
+    return any(str(rec.get('key')) == sid
+               for rec in journal.open_ops(journal.ops_dir(flow=flow), kind))
+
+
+def published(flow, sid, step, session):
+    """True when the last publish of the story ended, for this done run: with a request, or with
+    no request tool for the host (`publish.NO_TOOL`). `publish` records the pushed commit before
+    it looks for the request, so `published_sha` alone does not show an end."""
+    return (step.get('published_session'), step.get('published_status')) == (session, 'done') \
+        and bool(step.get('published_sha')) \
+        and bool(step.get('pr') or step.get('pr_skipped') == publish.NO_TOOL) \
+        and not open_op(flow, 'publish', sid)
 
 
 def unpublished(step):
@@ -34,13 +54,18 @@ def unpublished(step):
     return bool(tip) and tip != step.get('published_sha')
 
 
-def remote_tip(flow, step):
-    """The commit of the story branch on the remote of the epic: '' with no such branch (or no
-    remote), None when Git cannot read it."""
+def epic_remote(flow):
+    """(folder, remote name, its push URL) of the remote of the epic."""
     info = flows.load_flow(flow) or {}
     epic_data = info.get('epic') or {}
     folder = epic_data.get('worktree') or info.get('repo')  # the story worktree can be gone
-    remote, _ = remotes.git_remote(folder, epic_data.get('remote'))
+    return (folder, *remotes.git_remote(folder, epic_data.get('remote')))
+
+
+def remote_tip(flow, step):
+    """The commit of the story branch on the remote of the epic: '' with no such branch (or no
+    remote), None when Git cannot read it."""
+    folder, remote, _ = epic_remote(flow)
     return remotes.remote_sha(folder, remote, step.get('branch')) if remote else ''
 
 
@@ -48,6 +73,43 @@ def pushed_elsewhere(flow, step):
     """True when the story branch on the remote is not the published commit, or when Git cannot
     read it: the checks of the request can belong to another commit than the merge takes."""
     return remote_tip(flow, step) not in ('', step.get('published_sha'))
+
+
+def in_epic(flow, tip):
+    """True when the integration branch on the remote has the commit tip."""
+    folder, remote, _ = epic_remote(flow)
+    branch = ((flows.load_flow(flow) or {}).get('epic') or {}).get('branch')
+    there = remotes.remote_sha(folder, remote, branch) if remote and branch else ''
+    if not there:
+        return False
+    steps.git(folder, 'fetch', remote, f'refs/heads/{branch}', timeout=300)
+    return steps.git(folder, 'merge-base', '--is-ancestor', tip, there)[0] == 0
+
+
+def newer(flow, step):
+    """True when the story has another commit than the published one, here or on the remote, and
+    the epic does not have it yet. The user can push a commit and merge the request on the host:
+    then nothing is left to publish, and a new request would be refused."""
+    tips = []
+    if unpublished(step):
+        tips.append(readiness.branch_tip(step['worktree'], step['branch']))
+    if pushed_elsewhere(flow, step):
+        tips.append(remote_tip(flow, step))
+    return any(not tip or not in_epic(flow, tip) for tip in tips)
+
+
+def offline(flow, what):
+    """True when the network to the remote of the epic is off: a refusal is no fault then, and a
+    later pass tries what again. The flow log gets one note for each what. A remote with no host (a
+    local folder) is never off."""
+    folder, _, url = epic_remote(flow)
+    host = remotes.repo_url(url, folder)  # an SSH alias gives its real host
+    if not host or netwait.online(host):
+        return False
+    text = f'the network is off: the conductor tries the {what} again'
+    if not conductprompt.logged(flow, kind='note', text=text):
+        conductprompt.note(flow, text, 'it asks no question for a lost network')
+    return True
 
 
 def fast_forward(flow, sid, step):

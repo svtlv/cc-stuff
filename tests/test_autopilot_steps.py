@@ -2088,6 +2088,77 @@ class Merge(EpicRepo):
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
 
+class MergedOnTheHost(EpicRepo):
+    """The user merged or pushed into the integration branch on the remote: with the steps of the
+    driver (`driver_steps`), `design merge` takes these commits before its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver_steps('on')
+        self.flow, _ = self.start()
+        self.clone = Path(self.tmp.name) / 'clone'
+
+    def driver_steps(self, value):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text(f'driver_steps = {value}\n',
+                                                      encoding='utf-8')
+
+    def on_host(self, *commands):
+        """Git commands on the integration branch in another clone, then its push; its commit."""
+        git(self.tmp.name, 'clone', '-q', '-b', EPIC, str(self.remote), str(self.clone))
+        for argv in commands:
+            git(self.clone, *argv)
+        git(self.clone, 'push', '-q', 'origin', EPIC)
+        return git(self.clone, 'rev-parse', 'HEAD')
+
+    def branch_of(self, sid):
+        return 'origin/' + self.flow_json(self.flow)['steps'][sid]['branch']
+
+    def in_sync(self):
+        """The integration branch is the same here and on the remote; its first-parent line."""
+        wt = self.epic_wt(self.flow)
+        self.assertEqual(self.remote_sha(EPIC), git(wt, 'rev-parse', EPIC))
+        return git(wt, 'log', '--first-parent', '--format=%s', EPIC).splitlines()
+
+    def test_a_request_that_was_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.story(self.flow, '2', {'b.txt': 'b\n'})
+        self.on_host(('merge', '-q', '--no-ff', '-m', 'Merge pull request #11',
+                      self.branch_of('1')))
+        out = epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((out['state'], out['cleanup']['done']), ('done', True))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 1 done',
+                                              'Merge pull request #11'])
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['state'], 'done')  # the later ones
+        self.in_sync()
+
+    def test_a_request_that_was_squashed_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.on_host(('merge', '-q', '--squash', self.branch_of('1')),
+                     ('commit', '-qm', 'Crawler catalog (#11)'))
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.assertIn('Crawler catalog (#11)', self.in_sync())
+
+    def test_a_branch_that_cannot_fast_forward_merges_nothing(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        tip = self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        wt = self.epic_wt(self.flow)
+        head = self.work(wt, {'own.txt': 'own\n'})
+        with self.assertRaisesRegex(flows.FlowError, f'{tip[:12]} of {EPIC}.*cannot fast-forward'):
+            epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((git(wt, 'rev-parse', 'HEAD'),
+                          self.flow_json(self.flow)['steps']['1']['state']), (head, 'running'))
+        git(wt, 'merge', '-q', '--no-edit', tip)  # by hand, as the error says
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.in_sync()
+
+    def test_with_the_key_off_nothing_changes(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.driver_steps('off')
+        self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        with self.assertRaisesRegex(flows.FlowError, 'never forced'):
+            epicmerge.merge_step(self.flow, '1')
+
+
 class MergeRecovery(EpicRepo):
     """design merge after a stop inside Git, with a commit that it cannot take, a second time, and
     with a push that fails."""

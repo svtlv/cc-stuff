@@ -425,6 +425,26 @@ class Scenario(EndGitCase):
         self.assertEqual(flows.flow_questions(self.flow), [])
         self.assert_flow_done()
 
+    def test_a_request_that_the_user_merges_on_the_host_holds_no_story(self):
+        self.begin({'1': CATALOG, '2': SETUPS})
+        self.passes(lambda: self.story_record('1')['stage'] == 'ci')
+        branch, clone = self.step_info('1')['branch'], Path(self.tmp.name) / 'user'
+        git(self.tmp.name, 'clone', '-q', '-b', EPIC, str(self.remote), str(clone))
+        git(clone, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #11', f'origin/{branch}')
+        git(clone, 'push', '-q', 'origin', EPIC)  # the host keeps the branch of the story
+        requests = Path(self.env['FAKE_PR_STATE'])
+        requests.write_text(requests.read_text(encoding='utf-8').replace('"open"', '"merged"'),
+                            encoding='utf-8')
+        self.assertEqual(self.passes(), {'flow': self.flow, 'conductor': 'done'})
+        self.assertEqual(self.story_record('1')['ci']['checks']['result'], 'merged')
+        self.assertEqual([s.split(' (')[0] for s in self.epic_log('-5')[:4]], [
+            'Merge pull request #11', 'docs(epic): story 1 done',
+            'Merge story 2: Digest setups', 'docs(epic): story 2 done'])
+        for sid in ('1', '2'):
+            self.assert_story_ended(sid)
+        self.assertEqual((self.decisions(), flows.flow_questions(self.flow)), ([], []))
+        self.assert_flow_done()
+
     def test_no_gh_merges_with_no_ci_wait(self):
         self.begin({'1': CATALOG, '2': BROKEN})  # nobody reads a check, so the fault stays
         # `design start` refuses a repository with no gh (`steps.publish_access`): it goes after it

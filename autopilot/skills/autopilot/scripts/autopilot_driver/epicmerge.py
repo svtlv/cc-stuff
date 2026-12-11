@@ -81,7 +81,9 @@ def check_run(flow, sid, step, state, wt, branch, retry=False):
     if git(wt, 'cat-file', '-e', f'{sha}^{{commit}}')[0] != 0:
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is not in the '
                         'repository: publish the story again')
-    if not retry and is_ancestor(wt, sha, branch):
+    # with the steps of the driver, `take_remote` brings in a request that was merged on the host
+    if not retry and is_ancestor(wt, sha, branch) and not timing.driver_steps(
+            require_flow(flow)['repo']):
         raise FlowError(f'the published commit {sha[:12]} of story {sid} is already in {branch}: '
                         'publish the new work of the story first')
     if state == 'blocked' and step.get('conflict_sha') == sha:
@@ -103,6 +105,40 @@ def abort_leftover(wt):
     """Abort a merge that an interrupted design merge left in the integration worktree."""
     if git(wt, 'rev-parse', '-q', '--verify', 'MERGE_HEAD')[0] == 0:
         git(wt, 'merge', '--abort')
+
+
+def take_remote(flow, sid):
+    """Fast-forward the integration worktree to its branch on the remote, before a new merge of
+    story sid. FlowError when it cannot.
+
+    The user can merge the request of a story on the host. Then the remote has a commit that this
+    worktree does not have, and each later push would be refused. Only with the steps of the driver
+    (`driver_steps`), and never for a merge that a kill stopped: it goes on with its own commits.
+    """
+    info = require_flow(flow)
+    state = require_step(info, sid).get('state')
+    if not timing.driver_steps(info['repo']) or state in ('merging', 'done'):
+        return
+    epic = require_epic(info)
+    wt, branch, remote = epic['worktree'], epic['branch'], epic['remote']
+    tip = remote_sha(wt, remote, branch)
+    if tip is None:
+        raise FlowError(f'cannot read the branches of {remote}: check the network and the login, '
+                        'then merge again')
+    if not tip or is_ancestor(wt, tip, branch):
+        return
+    require_checkout(wt, branch)
+    abort_leftover(wt)
+    git(wt, 'fetch', remote, f'refs/heads/{branch}', timeout=300)
+    code, out = git(wt, 'merge', '--ff-only', tip, timeout=300)
+    if code != 0:
+        raise FlowError(f'{remote} has the commit {tip[:12]} of {branch}, and {wt} cannot '
+                        f'fast-forward to it: merge it there by hand, then merge again '
+                        f'({tail(out)})')
+    common.log_decision(
+        common.flow_dir(flow), kind='note', by='autopilot',
+        text=f'design merge took the commit {tip[:12]} of {branch} from {remote}',
+        reason='somebody merged or pushed it there')
 
 
 def merge_commit(wt, sha, message):
@@ -247,7 +283,8 @@ def merge_step(flow, sid):
     with the conflicting files. After `done`, cleanup removes the story worktree and branches
     (cleanup.clean_story); a second merge of a done story tries that again. Locks: the operation lock, git_lock, the story publish lock (a
     publish of the story in progress ends first). Before it, every other story's unfinished
-    merge is rolled forward (settle_pending).
+    merge is rolled forward (settle_pending), and the new commits of the remote branch come in
+    (take_remote).
     """
     sid = step_id(sid)
     require_step(require_flow(flow), sid)  # only a known story names a lock file
@@ -255,6 +292,7 @@ def merge_step(flow, sid):
     with journal.op_lock(ops, 'merge', sid), git_lock(flow) as held:
         require_step(require_flow(flow), sid)
         settled = settle_pending(flow, sid, ops, held)
+        take_remote(flow, sid)
         with publish_lock(flow, sid):
             out = merge_locked(flow, sid, ops)
     return dict(out, settled=settled) if settled else out
