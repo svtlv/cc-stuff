@@ -85,6 +85,8 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A stopped fix model can leave a merge open, and the new plan starts on top of it.
 - [Show the flow live in the orchestrator chat, for each host](20261210-autopilot-live-flow-view-in-chat.md) (P2).
   One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
+- [Remove the worker-path code of the driver and the value `off` of `driver_steps`](20261211-autopilot-remove-the-worker-path-code.md) (P3).
+  Story 14 turned the driver on by default; only the tests of the old worker path use `off` now.
 
 ## Later (`worth: later`)
 

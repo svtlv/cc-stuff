@@ -636,6 +636,7 @@ class DesignQuestions(Repo):
         self.env.update(GIT_ID, **autopilot_ready.environment(os.environ['PATH']))
         self.write('README.md', 'readme\n')
         autopilot_ready.configs(self.repo)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the design worker path
         for argv in (('add', '.'), ('commit', '-qm', 'init')):
             subprocess.run(['git', *argv], cwd=self.repo, env=self.env, check=True)
 

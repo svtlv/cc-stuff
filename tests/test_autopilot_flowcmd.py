@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
     cli, common, conductlaunch, conductrec, designstart, flowcmd, flowdone, flows, gate, jobs,
     layout, questions, sessions, simplestory, supervisor)
+import autopilot_ready  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -32,6 +33,11 @@ from test_autopilot_steps import EpicRepo, SMALL  # noqa: E402
 
 
 class Triage(FlowState):
+    """The triage commands; no conductor starts (SimpleConductor tests the start)."""
+
+    def setUp(self):
+        super().setUp()
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def test_a_flow_without_a_kind_waits_for_triage(self):
         out = self.ap('flow', 'start', '--task', 'build the digest platform')
@@ -102,6 +108,9 @@ class OldRunner(FlowState):
         # the fence says that the runner has the design step; this test needs the real check
         self.env.pop('AUTOPILOT_DESIGN', None)
         self.env['AUTOPILOT_CLI'] = str(self.runner)
+        # no conductor: the gate only (SimpleConductor turns the key on in the repository file,
+        # which wins over this global one)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def install(self, version):
         """The fake runner prints this version; a new size makes the version record stale."""
@@ -421,6 +430,7 @@ class DesignReviewFlow(EpicRepo):
     def setUp(self):
         super().setUp()
         self.write(DESIGN, SMALL)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the design worker path
         self.flow = self.ap('flow', 'start', '--kind', 'complex', '--task',
                             'build the digest platform')['flow']
         # the flow folder holds the file that the "Explain the epic" step of the design worker writes
@@ -810,6 +820,7 @@ class WithRunner(unittest.TestCase):
     def setUp(self):
         test_autopilot.AutopilotDriver.setUp(self)
         default_policy(self)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the chat runs the sessions
 
     drive = test_autopilot.AutopilotDriver.drive
     wait = test_autopilot.AutopilotDriver.wait

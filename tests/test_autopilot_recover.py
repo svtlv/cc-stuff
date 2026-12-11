@@ -23,6 +23,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
     account, acctswitch, chataccount, cli, common, conductrec, delivery, flows, handoff, journal,
     questions, recover, recovertext, timing, uncommitted)
+import autopilot_ready  # noqa: E402
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
 from test_autopilot_flows import DESIGN, git  # noqa: E402
@@ -478,6 +479,7 @@ class Triage(Recover):
         self.assertTrue(item['command'].startswith(
             f'AP flow kind --flow {flow} --kind complex --reason '), item['command'])
         self.assertIn(f"run here: {item['command']}", recovertext.recover_text(self.recover(flow)))
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the command only
         self.assertEqual(self.ap(*ap_words(item['command']))['kind'], 'complex')
 
     def test_one_story(self):

@@ -23,8 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 import autopilot_ready  # noqa: E402
-from autopilot_driver import (capabilities, cli, common, control, doctor, flowcmd,  # noqa: E402
-                              flows, gate, journal, notify, plancmd, runcmd, sessions,
+from autopilot_driver import (capabilities, cli, common, conductlaunch, control,  # noqa: E402
+                              doctor, flowcmd, flows, gate, journal, notify, plancmd, runcmd,
+                              sessions,
                               templaterecord, toolcheck, tools)
 
 SKILLS = ROOT / 'autopilot/skills'
@@ -761,6 +762,9 @@ class NewWork(GateCase):
         self.supervisor = self.patch(
             sessions, 'launch_supervisor',
             return_value=types.SimpleNamespace(pid=4242, method='popen'))
+        # `flow start` starts the conductor (driver_steps is on by default): no process here
+        self.conductor = self.patch(conductlaunch, 'start', side_effect=lambda flow, by: {
+            'flow': flow, 'by': by, 'method': 'popen', 'pid': None})
         self.patch(runcmd, 'plan_checks')
         self.patch(runcmd, 'place_check')
         self.patch(runcmd, 'flow_baseline', return_value=None)

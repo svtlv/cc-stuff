@@ -22,8 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import (capabilities, cli, common, control, flowcmd, flows,  # noqa: E402
-                              gate, hostenv, ini, jobs, journal, remotes, routecheck, runcmd,
+from autopilot_driver import (capabilities, cli, common, conductlaunch, control,  # noqa: E402
+                              flowcmd, flows, gate, hostenv, ini, jobs, journal, remotes,
+                              routecheck, runcmd,
                               plancmd, sessions, setupcheck, templates, toolcheck,
                               tools)
 from test_autopilot_gate import EXE, GateCase, KEY, ROUTED, TOKEN, WRAPPER  # noqa: E402
@@ -126,6 +127,9 @@ class PathMark(EnvironmentCase):
         self.patch(sessions, 'runner_has_plan_review', return_value=True)
         self.job = self.patch(jobs, 'launch_job')
         self.patch(sessions, 'launch_supervisor', side_effect=self.launch)
+        # `flow start` starts the conductor (driver_steps is on by default): no process here
+        self.patch(conductlaunch, 'start', side_effect=lambda flow, by: {
+            'flow': flow, 'by': by, 'method': 'popen', 'pid': None})
         self.patch(runcmd, 'plan_checks')
         self.patch(runcmd, 'place_check')
         self.patch(runcmd, 'flow_baseline', return_value=None)

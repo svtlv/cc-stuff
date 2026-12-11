@@ -834,6 +834,8 @@ class Processes(FlowRepo):
                                'reason': 'another conductor runs this flow'})
 
     def test_the_key_off_conductor_exits_with_no_work(self):
+        # the key is on by default (Story 14): only the value off keeps the old worker path
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
         out = self.ap('flow', 'conduct', '--flow', self.flow)
         self.assertEqual((out['conductor'], out['reason']), ('idle', 'driver_steps is off'))
         self.assertIsNone(conductrec.read(self.flow))

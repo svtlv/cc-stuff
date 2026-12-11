@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
     common, flowwatch, qnudge, qshow, questions, timing, wake)
 from test_autopilot_flowwatch import TAB, Clocked, dead_pid  # noqa: E402
@@ -353,6 +354,7 @@ class RealProcess(FlowRepo):
     def setUp(self):
         super().setUp()
         self.env.update(AUTOPILOT_NUDGE_POLL_S='0.2', AUTOPILOT_WAKE='off')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the nudge only
         self.flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'cache')['flow']
 
     def pid_gone(self, pid, seconds=15):

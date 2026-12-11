@@ -906,6 +906,22 @@ class Gate(GateCase):
                    if e.get('text', '').startswith('the conductor did not start')]
         self.assertEqual(entry['reason'], 'OSError: no systemd-run')
 
+    def test_with_no_key_flow_kind_and_flow_start_start_the_conductor(self):
+        # Story 14: the driver runs the steps by default; no config names the key
+        self.assertFalse(Path(os.environ['AUTOPILOT_CONFIG']).exists())
+        self.assertNotIn('driver_steps', (self.repo / '.autopilot/config').read_text(
+            encoding='utf-8'))
+        flow = self.pending()
+        self.assertEqual(flowcmd.set_kind(flow, 'simple')['conductor']['by'], 'flow-kind')
+        args = types.SimpleNamespace(task='add a design step', plan=None, kind='complex',
+                                     base=None, cli_args=[])
+        out = io.StringIO()
+        with mock.patch.object(gate, 'require_ready'), mock.patch.object(gate, 'require_epic'), \
+                contextlib.redirect_stdout(out):
+            flowcmd.cmd_flow_start(args)
+        started = json.loads(out.getvalue().strip().splitlines()[-1])['flow']
+        self.assertEqual(self.launched, [(flow, 'flow-kind'), (started, 'flow-start')])
+
     def test_the_key_of_the_flow_repository_counts_in_another_folder(self):
         Path(os.environ['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
         common.make_dirs(self.repo / '.autopilot')

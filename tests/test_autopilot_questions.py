@@ -25,6 +25,7 @@ from autopilot_driver import (  # noqa: E402
     answers, backlog, cli, common, delivery, design, flowdone, flows, flowwatch, hooks, qshow,
     questions, supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
+import autopilot_ready  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -2093,6 +2094,8 @@ class QueueWithRunner(unittest.TestCase):
     def setUp(self):
         test_autopilot.AutopilotDriver.setUp(self)
         self.env['AUTOPILOT_TIMEOUTS'] = ''  # the asserted times are the built-in ones
+        # a chat worker relays the prompts of the plan session: the old worker path
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     drive = test_autopilot.AutopilotDriver.drive
     wait = test_autopilot.AutopilotDriver.wait

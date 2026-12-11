@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo  # noqa: E402
 from test_autopilot_steps import EPIC, EpicRepo  # noqa: E402
 from autopilot_driver import (  # noqa: E402
@@ -379,6 +380,7 @@ class LostStateDecisionStarts(DecisionRecords):
         os.chdir(self.repo)
 
     def test_a_lost_state_folder_comes_back_from_the_mirror_with_its_rows(self):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the rows only
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'build it')['flow']
         self.decision(flow, 1, 'run-failed', '1', self.begun(1, 'agrouter', 'opus', 'high'))
         self.decision(flow, 2, 'ci-failed', '1', self.begun(2, 'default', reason='error'))

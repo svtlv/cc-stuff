@@ -26,6 +26,7 @@ from autopilot_driver import (  # noqa: E402
 from autopilot_driver.supervisor import attention  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from autopilot_driver.timing import NOT_ASKED  # noqa: E402
+import autopilot_ready  # noqa: E402
 from test_autopilot_flows import FlowRepo, git  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
 
@@ -1124,6 +1125,7 @@ class FindTheFlow(FlowState):
 
     def start(self, kind='complex', chat='chat-1'):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID=chat)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the worker claims of the test
         return self.ap('flow', 'start', '--kind', kind, '--task', 'build the digest',
                        env=env)['flow']
 

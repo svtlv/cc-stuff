@@ -1750,6 +1750,8 @@ class PublishStory(EpicRepo):
         Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
 
     def test_a_publish_with_no_gh_merges_only_when_the_driver_runs_the_steps(self):
+        # the old worker path first: the key on is the default since Story 14
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
         flow, _ = self.start()
         wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
         out = self.publish(name, wt, env=self.no_gh())
@@ -2220,7 +2222,12 @@ class MergedOnTheHost(EpicRepo):
 
 class MergeRecovery(EpicRepo):
     """design merge after a stop inside Git, with a commit that it cannot take, a second time, and
-    with a push that fails."""
+    with a push that fails. The old worker path (`driver_steps = off`): MergedOnTheHost tests the
+    merge of the driver, which takes the commits of the remote first."""
+
+    def setUp(self):
+        super().setUp()
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
 
     @staticmethod
     def merging(wt):
