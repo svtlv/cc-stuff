@@ -89,26 +89,27 @@ class FlowReport(FlowRepo):
                           (q2['qid'], 'worker-1', 'answered', 'yes', 'auto')])
         self.assertGreater(out['questions'][1]['waited_min'], 0)
 
-    def route(self, fdir, role, type_, model, effort, source='agrouter', cached=False):
+    def route(self, fdir, role, type_, model, effort, source='agrouter'):
         common.log_decision(fdir, kind='route', by='rule' if source == 'rule' else 'agrouter',
                             role=role, type=type_, host='claude', model=model, effort=effort,
-                            source=source, cached=cached, reason=None, session=None)
+                            source=source, reason=None, session=None)
 
     def test_the_report_lists_the_routed_model_of_each_subagent(self):
         flow = flows.start_flow('simple', 'add caching', str(self.repo))['flow']
         self.plan_session(flow)
         fdir = self.state / 'flows' / flow
         self.route(fdir, 'planner', 'plan', 'opus', 'high')
-        self.route(fdir, 'planner', 'plan', 'opus', 'high', cached=True)
+        self.route(fdir, 'planner', 'plan', 'opus', 'high')
         self.route(fdir, 'watcher', 'watch', 'haiku', 'low', source='rule')
         common.log_decision(fdir, kind='recovery', by='orchestrator', worker='plan-1',
                             text='restarted the plan worker')
         out = self.ap('report', '--flow', flow)
-        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'], s['cached'])
+        self.assertEqual([(s['role'], s['type'], s['model'], s['effort'], s['source'])
                           for s in out['subagents']],
-                         [('planner', 'plan', 'opus', 'high', 'agrouter', False),
-                          ('planner', 'plan', 'opus', 'high', 'agrouter', True),
-                          ('watcher', 'watch', 'haiku', 'low', 'rule', False)])
+                         [('planner', 'plan', 'opus', 'high', 'agrouter'),
+                          ('planner', 'plan', 'opus', 'high', 'agrouter'),
+                          ('watcher', 'watch', 'haiku', 'low', 'rule')])
+        self.assertTrue(all('cached' not in s for s in out['subagents']))
         self.assertEqual({s['host'] for s in out['subagents']}, {'claude'})
         # a route entry is a subagent row, not a decision made without the user
         self.assertEqual([d['kind'] for d in out['without_user']], ['draft', 'recovery'])
@@ -284,6 +285,109 @@ class LimitWaits(FlowRepo):
         self.arm(5, 18000, 'weekly limit')
         self.assertEqual([(w['reason'], w['fired']) for w in self.report()['waits']],
                          [('five hour limit', None), ('weekly limit', None)])
+
+
+class DecisionRecords(FlowRepo):
+    """Decision records written as the driver writes them (the base of the two classes below)."""
+
+    def decision(self, flow, number, event, story, *starts):
+        """A decision record with the given starts, written as the driver writes it."""
+        folder = self.state / 'flows' / flow / 'decisions' / f'd{number}'
+        common.write_json(folder / 'decision.json', {
+            'id': f'd{number}', 'ref': f'{flow}.d{number}', 'flow': flow, 'event': event,
+            'story': story, 'starts': list(starts)})
+
+    def begun(self, at, source, model=None, effort=None, reason=None, reused=False):
+        return {'session': f'20261201-10000{at}-decide-0001', 'time': 1000 + at, 'host': 'claude',
+                'model': model, 'effort': effort, 'source': source, 'reason': reason,
+                'reused': reused}
+
+    def new_flow(self):
+        return flows.start_flow('simple', 'add caching', str(self.repo))['flow']
+
+
+class DecisionStarts(DecisionRecords):
+    """The routed starts of the decision models in the report (`decision_starts`, Story 9)."""
+
+    def test_a_routed_a_default_and_a_rule_start_are_three_rows_in_time_order(self):
+        flow = self.new_flow()
+        # the ids and the times do not run together: the rows follow the time
+        self.decision(flow, 2, 'run-failed', '1',
+                      self.begun(3, 'agrouter', 'opus', 'high', 'hard task'))
+        self.decision(flow, 1, 'design-prompt', None,
+                      self.begun(1, 'rule', reason='no router in the repository'))
+        self.decision(flow, 3, 'ci-failed', '2',
+                      self.begun(2, 'default', reason='the call timed out'),
+                      {'session': None, 'time': 1005, 'end': 1005, 'problem': 'no-cli'})
+        out = self.ap('report', '--flow', flow)
+        rows = out['decision_starts']
+        self.assertEqual([(r['decision'].rsplit('.', 1)[1], r['event'], r['story'], r['source'],
+                           r['model'], r['effort']) for r in rows],
+                         [('d1', 'design-prompt', None, 'rule', 'host default', 'host default'),
+                          ('d3', 'ci-failed', '2', 'default', 'host default', 'host default'),
+                          ('d2', 'run-failed', '1', 'agrouter', 'opus', 'high')])
+        # the start with no route (`no-cli`) has no row
+        self.assertEqual([r['time'] for r in rows], [1001, 1002, 1003])
+        self.assertEqual(rows[1]['reason'], 'the call timed out')
+        self.assertEqual({r['host'] for r in rows}, {'claude'})
+
+    def test_a_model_of_the_router_stays_and_only_a_null_is_the_host_default(self):
+        flow = self.new_flow()
+        self.decision(flow, 1, 'review-choice', '1', self.begun(1, 'agrouter', 'sonnet', None))
+        [row] = self.ap('report', '--flow', flow)['decision_starts']
+        self.assertEqual((row['model'], row['effort']), ('sonnet', 'host default'))
+
+    def test_a_retry_shows_that_it_reused_the_route(self):
+        flow = self.new_flow()
+        self.decision(flow, 1, 'ci-failed', '1', self.begun(1, 'agrouter', 'opus', 'high'),
+                      self.begun(2, 'agrouter', 'opus', 'high', reused=True))
+        out = self.ap('report', '--flow', flow)
+        self.assertEqual([r['reused'] for r in out['decision_starts']], [False, True])
+
+    def test_a_flow_with_no_decision_has_no_rows(self):
+        flow = self.new_flow()
+        self.assertEqual(self.ap('report', '--flow', flow)['decision_starts'], [])
+        v1 = 'flow-20261201-100000-abcd'  # a v1 flow: sessions and no flow folder
+        sdir = self.state / 'sessions' / '20261201-100000-plan-0001'
+        sdir.mkdir(parents=True)
+        common.write_json(sdir / 'session.json', {'kind': 'plan', 'repo': str(self.repo),
+                                                  'flow': v1, 'created': time.time()})
+        self.assertEqual(self.ap('report', '--flow', v1)['decision_starts'], [])
+        self.assertEqual(self.ap('report', sdir.name)['decision_starts'], [])
+
+    def test_a_damaged_decision_record_is_left_out(self):
+        flow = self.new_flow()
+        self.decision(flow, 1, 'ci-failed', '1', self.begun(1, 'agrouter', 'opus', 'high'))
+        folder = self.state / 'flows' / flow / 'decisions'
+        (folder / 'd2').mkdir()
+        (folder / 'd2' / 'decision.json').write_text('{', encoding='utf-8')
+        self.assertEqual(len(self.ap('report', '--flow', flow)['decision_starts']), 1)
+
+
+class LostStateDecisionStarts(DecisionRecords):
+    """The same report after the state folder is gone: the mirror brings the rows back."""
+
+    def setUp(self):
+        super().setUp()
+        self.fence = Path(self.tmp.name).resolve()  # the folder of this test only
+        self.env['AUTOPILOT_MIRROR_FENCE'] = str(self.fence)
+        patcher = unittest.mock.patch.dict(os.environ,
+                                           {'AUTOPILOT_MIRROR_FENCE': str(self.fence)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+
+    def test_a_lost_state_folder_comes_back_from_the_mirror_with_its_rows(self):
+        flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'build it')['flow']
+        self.decision(flow, 1, 'run-failed', '1', self.begun(1, 'agrouter', 'opus', 'high'))
+        self.decision(flow, 2, 'ci-failed', '1', self.begun(2, 'default', reason='error'))
+        before = self.ap('report', '--flow', flow)['decision_starts']
+        self.assertEqual(len(before), 2)
+        self.assertIn(self.fence, self.state.resolve().parents)  # delete only the test's folder
+        shutil.rmtree(self.state)
+        out = self.ap('report', '--flow', flow)  # the first command after the loss
+        self.assertEqual(out['decision_starts'], before)
 
 
 class ComplexFlowReport(EpicRepo):
