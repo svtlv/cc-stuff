@@ -57,6 +57,12 @@ class RouteCase(unittest.TestCase):
                                                   side_effect=lambda repo: (CATALOG, []))
         self.catalog.start()
         self.addCleanup(self.catalog.stop)
+        # the lookup finds a fixed path: a test never starts, or looks for, a real agrouter
+        self.program = str(self.tmp / 'bin' / 'agrouter')
+        patch = unittest.mock.patch.object(routing, 'find_program',
+                                           side_effect=lambda name, repo: self.program)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.brief = self.tmp / 'brief.md'
         self.brief.write_text('plan the story\n', encoding='utf-8')
         self.runs = []
@@ -95,7 +101,8 @@ class AgrouterCall(RouteCase):
         self.router(decision())
         self.route()
         argv = self.runs[0]['argv']
-        self.assertEqual(argv[:5], ['agrouter', '--cli', 'claude', '--prompt-file', str(self.brief)])
+        self.assertEqual(argv[:5], [self.program, '--cli', 'claude', '--prompt-file',
+                                    str(self.brief)])
         self.assertEqual(argv[5:], ['--doc=docs/a.md', '--doc=docs/b.md'])
 
     def test_no_docs_when_claude_does_not_run_through_the_router(self):
@@ -848,6 +855,36 @@ class RunQuietTimeout(unittest.TestCase):
         self.assertNotEqual(out, common.TIMED_OUT)
 
 
+FIND_PROGRAM = routing.find_program  # the real one: RouteCase patches the module name
+
+
+class ProgramLookup(RouteCase):
+    """The agrouter program is a path that the lookup found, never a bare name (Windows runs a
+    file of the current folder first)."""
+
+    def test_no_program_means_no_call_and_the_host_default(self):
+        self.program = None
+        self.router(decision())
+        route = routing.route_agent('plan', str(self.brief), 'claude', str(self.tmp))
+        self.assertEqual(self.runs, [])
+        self.assertEqual((route['model'], route['source'], route['fail']),
+                         (None, 'host-default', 'error'))
+
+    def test_find_program_never_takes_a_file_of_the_repository(self):
+        repo, outside = self.tmp / 'repo', self.tmp / 'tools'
+        for folder in (repo / 'bin', outside):
+            folder.mkdir(parents=True)
+            tool = folder / ('agrouter.cmd' if os.name == 'nt' else 'agrouter')
+            tool.write_text('@echo off\n' if os.name == 'nt' else '#!/bin/sh\n', encoding='utf-8')
+            tool.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {'PATH': str(repo / 'bin')}):
+            self.assertIsNone(FIND_PROGRAM('agrouter', str(repo)))
+        with unittest.mock.patch.dict(os.environ, {
+                'PATH': os.pathsep.join([str(repo / 'bin'), str(outside)])}):
+            self.assertEqual(os.path.dirname(FIND_PROGRAM('agrouter', str(repo))),
+                             str(outside))
+
+
 class DecisionRoute(RouteCase):
     """Story 9: `route_decision`, the route of one decision model start."""
 
@@ -866,10 +903,10 @@ class DecisionRoute(RouteCase):
     def test_a_decided_route(self):
         self.router(decision(model='claude-sonnet-5-5', effort='high'))
         route = self.decide()
-        self.assertEqual(route, {'model': 'sonnet', 'effort': 'high', 'source': 'agrouter',
+        self.assertEqual(route, {'model': 'claude-sonnet-5-5', 'effort': 'high', 'source': 'agrouter',
                                  'reason': 'decided by agrouter', 'fail': None})
         self.assertEqual(self.runs[0]['argv'][:5],
-                         ['agrouter', '--cli', 'claude', '--prompt-file', str(self.brief)])
+                         [self.program, '--cli', 'claude', '--prompt-file', str(self.brief)])
 
     def test_a_decided_route_for_codex_and_each_type(self):
         for kind in ('plan', 'run', 'review'):

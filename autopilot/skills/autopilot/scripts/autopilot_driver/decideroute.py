@@ -44,6 +44,7 @@ SOURCE_AGROUTER, SOURCE_DEFAULT, SOURCE_RULE = 'agrouter', 'default', 'rule'
 FAIL_SECRET = 'secret'
 FAIL_ERROR = routing.FAIL_ERROR
 SECRET_REASON = 'the brief holds a secret: agrouter was not called'
+UNROUTED_REASON = 'the start has no route (it began before decision starts were routed)'
 BRIEF_REASON = 'the brief could not be built or written: agrouter was not called'
 
 
@@ -89,11 +90,12 @@ def reusable(rec, host, brief_sha):
     return None
 
 
-def route_start(rec, info):
-    """The route of the next start of the decision `rec` of the flow `info`: a dict with the keys
-    of ROUTE_KEYS. It always returns one (a failure gives the host default and a `fail` class).
-    It writes the brief file of a routed start."""
-    host = (rec.get('command') or {}).get('executor') or 'claude'
+def route_start(rec, info, host=None):
+    """The route of the next start of the decision `rec` of the flow `info` for the executor
+    `host` that will launch it: a dict with the keys of ROUTE_KEYS. It always returns one (a
+    failure gives the host default and a `fail` class). It writes the brief file of a routed
+    start. Without `host` the executor of the last command of `rec` is used."""
+    host = host or (rec.get('command') or {}).get('executor') or 'claude'
     route_type = decidejob.EVENTS[rec['event']].route
     repo = rec['folder']
     brief = brief_file(rec)
@@ -149,7 +151,7 @@ def announce(rec, begun, info):
 def start_rows(flow):
     """One row for each routed start of the flow, in time order (time, decision, event, story,
     session, host, model, effort, source, reason, reused). A start that never launched has no
-    route and no row."""
+    row. A launched start with no route (an earlier record) is a `default` row."""
     root = common.flow_dir(flow) / 'decisions'
     rows = []
     for folder in sorted(root.iterdir()) if root.is_dir() else ():
@@ -157,7 +159,10 @@ def start_rows(flow):
         if not (ID_RE.fullmatch(folder.name) and isinstance(rec, dict)):
             continue
         for begun in rec.get('starts') or []:
-            if isinstance(begun, dict) and begun.get('source'):
+            # a start of before Story 9 has a session and no route: it ran with the host default
+            if isinstance(begun, dict) and (begun.get('source') or begun.get('session')):
+                if not begun.get('source'):
+                    begun = {**begun, 'source': SOURCE_DEFAULT, 'reason': UNROUTED_REASON}
                 rows.append({'time': begun.get('time'), 'decision': rec.get('ref'),
                              'event': rec.get('event'), 'story': rec.get('story'),
                              'session': begun.get('session'), 'host': begun.get('host'),

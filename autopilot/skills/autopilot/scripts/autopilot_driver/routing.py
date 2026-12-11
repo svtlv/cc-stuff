@@ -19,6 +19,8 @@ Settled answers of Story 16 (built in, no config key):
   the router catalog (`name` or `aliases` equal to it), and the family word of that entry is
   used. A value with two family words, or none that resolves, gives the host default. For Codex
   the model id passes as it is.
+  A decision model start (`route_decision`) is no `Agent` call: the driver starts the CLI and
+  passes `--model`, so Claude gets the id that the router chose (the catalog name of an alias).
 - Q25, there is no cache (Story 9 replaced the flow cache `routes.json`, key `host|role|type`).
   Each call asks agrouter again, so a brief that differs from an earlier one gets its own route.
   The one reuse is the retry of a decision model start with the same job and brief (`decideroute`).
@@ -44,14 +46,16 @@ Settled answers of Story 16 (built in, no config key):
   user may point anywhere (shared docs).
 
 Layer: this module sits above `gate`. It imports `gate`, `capabilities`, `classifier`,
-`docsconfig`, `ini` and `common`.
+`docsconfig`, `hostenv`, `ini`, `toolcheck` and `common`.
 """
 import argparse
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
-from . import common
+from . import common, hostenv, toolcheck
 from .capabilities import router_catalog
 # `autopilot-setup` writes one of these providers into the repository
 from .classifier import PROVIDERS as KNOWN_PROVIDERS
@@ -109,8 +113,14 @@ def pick_effort(entry, effort):
     return None
 
 
-def map_decision(host, model, effort, catalog):
-    """Host options for a decided model and effort: (model, effort, reason)."""
+def map_decision(host, model, effort, catalog, full_id=False):
+    """Host options for a decided model and effort: (model, effort, reason).
+
+    full_id: the model goes to `--model` of a CLI that the driver starts itself (a decision
+    model), so Claude gets the id that the router chose (the catalog name of an alias). The
+    `Agent` tool of Claude Code takes only a family word, and a word such as `opus` may mean
+    another model than the router chose.
+    """
     if not isinstance(model, str) or not model.strip():
         return None, None, 'the decision has no model'
     entry = catalog_entry(catalog, host, model)
@@ -122,6 +132,8 @@ def map_decision(host, model, effort, catalog):
     word = words[0] if len(words) == 1 else None
     if not word:
         return None, None, f'no model family in the decided model {model!r}'
+    if full_id:  # the id of the catalog entry, else the id as decided
+        return (entry['name'] if entry else model).strip(), pick_effort(entry, effort), None
     return word, pick_effort(entry, effort), None
 
 
@@ -175,8 +187,23 @@ def field(decision, name):
     return decision.get(name)
 
 
-def agrouter_argv(host, brief, docs):
-    return [common.ROUTER, '--cli', host, '--prompt-file', str(brief),
+def find_program(name, repo):
+    """The file of name on the PATH of a clean environment, or None. A file of the repository
+    (or a link into it) never counts: repository text is untrusted (toolcheck.lookup). Windows
+    looks in the current folder before the PATH, and the conductor runs in the repository."""
+    env = hostenv.clean_env()
+    path = hostenv.without_session_folders(env.get('PATH', ''), os.environ, env)
+    endings = tuple(e for e in env.get('PATHEXT', '').split(';') if e)
+    host = toolcheck.Host(system=sys.platform, folders=path.split(os.pathsep), env=env,
+                          home=str(Path.home()), cwd=repo, repo=repo,
+                          pathext=endings or toolcheck.PATHEXT)
+    return toolcheck.lookup(name, host)[0]
+
+
+def agrouter_argv(host, brief, docs, program=common.ROUTER):
+    """The agrouter command. `program` is the path that `find_program` gave, never the bare name
+    (a bare name may start a file of the current folder on Windows)."""
+    return [program, '--cli', host, '--prompt-file', str(brief),
             *[f'--doc={doc}' for doc in docs]]
 
 
@@ -281,7 +308,7 @@ def repo_classifier_keys(repo):
     return list(dict.fromkeys(found))
 
 
-def ask_agrouter(host, brief, repo, catalog):
+def ask_agrouter(host, brief, repo, catalog, full_id=False):
     """The route that agrouter decides for the brief; the host default with a reason and a fail
     class (FAIL_*) on a failure."""
     try:
@@ -293,7 +320,11 @@ def ask_agrouter(host, brief, repo, catalog):
         return host_default(f'the repository agrouter config sets {", ".join(unsafe)}: the '
                             'classifier key and the brief go only to a classifier of the user '
                             'settings, so agrouter was not called', fail=FAIL_CONFIG)
-    argv = agrouter_argv(host, brief, routing_docs(repo))
+    program = find_program(common.ROUTER, repo)
+    if not program:
+        return host_default(f'{common.ROUTER} was not found on the PATH (a file of the '
+                            'repository never counts): agrouter was not called', fail=FAIL_ERROR)
+    argv = agrouter_argv(host, brief, routing_docs(repo), program)
     code, out = common.run_quiet(argv, timeout=TIMEOUT_S, cwd=repo, stderr='on-failure')
     if code is None and out == common.TIMED_OUT:
         return host_default(f'agrouter timed out after {TIMEOUT_S} seconds', fail=FAIL_TIMEOUT)
@@ -315,7 +346,7 @@ def ask_agrouter(host, brief, repo, catalog):
         return host_default('the classifier failed: ' + failure_text(decision['reason']),
                             fail=FAIL_ERROR)
     model, effort, why = map_decision(host, field(decision, 'model'), field(decision, 'effort'),
-                                      catalog)
+                                      catalog, full_id)
     if model is None:
         return host_default(why, fail=FAIL_NO_DECISION)
     return {'model': model, 'effort': effort, 'source': 'agrouter', 'by': 'agrouter',
@@ -332,7 +363,7 @@ def readable_brief(brief):
         return None
 
 
-def route_agent(kind, brief, host, repo):
+def route_agent(kind, brief, host, repo, full_id=False):
     """Route one worker start; always returns a dict with model, effort, source, by, reason.
 
     There is no cache: each call asks agrouter again (a watch worker and a repository with no
@@ -347,7 +378,7 @@ def route_agent(kind, brief, host, repo):
     if not path:
         return host_default(f'the brief file {Path(brief).absolute()} was not found or not '
                             'readable', fail=FAIL_ERROR)
-    return ask_agrouter(host, path, repo, catalog)
+    return ask_agrouter(host, path, repo, catalog, full_id)
 
 
 def route_decision(event_type, brief_path, host, repo):
@@ -362,7 +393,7 @@ def route_decision(event_type, brief_path, host, repo):
     """
     if event_type not in TYPES or event_type == 'watch':
         raise ValueError(f'a decision model has no route type {event_type!r}')
-    route = route_agent(event_type, brief_path, host, repo)
+    route = route_agent(event_type, brief_path, host, repo, full_id=True)
     source = 'rule' if route['by'] == 'rule' else (
         'default' if route['source'] == DEFAULT_SOURCE else route['source'])
     return {'model': route['model'], 'effort': route['effort'], 'source': source,

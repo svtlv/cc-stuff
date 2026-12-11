@@ -53,12 +53,11 @@ import io
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 from . import (
     capabilities, common, decidecheck, decidejob, decidelaunch, decideroute, docsconfig, flows,
-    gate, guard, hostenv, questions, sessions, toolcheck)
+    gate, guard, hostenv, questions, routing, sessions)
 from .timing import load_policy
 
 DRIVER = 'driver'               # the sender of the driver question
@@ -206,15 +205,13 @@ def claude_rights(claude_args):
 
 
 def find_program(name, repo):
-    """The file of name on the PATH of a clean environment, or None. A file of the repository
-    (or a link into it) never counts: repository text is untrusted (toolcheck.lookup)."""
-    env = hostenv.clean_env()
-    path = hostenv.without_session_folders(env.get('PATH', ''), os.environ, env)
-    endings = tuple(e for e in env.get('PATHEXT', '').split(';') if e)
-    host = toolcheck.Host(system=sys.platform, folders=path.split(os.pathsep), env=env,
-                          home=str(Path.home()), cwd=repo, repo=repo,
-                          pathext=endings or toolcheck.PATHEXT)
-    return toolcheck.lookup(name, host)[0]
+    """The file of name on the PATH of a clean environment, or None (`routing.find_program`)."""
+    return routing.find_program(name, repo)
+
+
+def executor_of(workdir):
+    """The executor that the next start in workdir uses (the same read as `command_for`)."""
+    return gate.effective_config(workdir, ()).get('executor') or 'claude'
 
 
 def command_for(workdir, job_path, result_dir, route=None):
@@ -352,7 +349,8 @@ def new_start(rec):
         6 launch  a kill after step 4: a rerun launches this id with the stored command
     """
     info = flows.load_flow(rec['flow']) or {}
-    route = decideroute.route_start(rec, info)
+    # the executor of the config now, not the one of the last start: a retry may have changed it
+    route = decideroute.route_start(rec, info, executor_of(rec['folder']))
     command, problem = command_for(rec['folder'], Path(rec['job']),
                                    result_file(rec['flow'], rec['id']).parent, route)
     if problem:

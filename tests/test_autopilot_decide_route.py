@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -29,6 +30,7 @@ CLAUDE = [
 ]
 CODEX = [{'name': 'gpt-6.2-sol', 'aliases': '', 'efforts': ['low', 'high'], 'about': ''}]
 CATALOG = {'claude': CLAUDE, 'codex': CODEX}
+ROUTER_PATH = str(Path(tempfile.gettempdir()) / 'ap-fake-bin' / 'agrouter')  # no file
 TEXT = decisions.TEXT
 AGROUTER_TEXT = 'AGROUTER-OUTPUT-9917: the classifier says no'
 
@@ -57,6 +59,7 @@ class RouteCase(decisions.DecisionCase):
         for target, name, value in (
                 (routing, 'uses_router', mock.Mock(return_value=True)),
                 (routing, 'router_catalog', lambda repo: (CATALOG, [])),
+                (routing, 'find_program', lambda name, repo: ROUTER_PATH),
                 (common, 'run_quiet', self.fake_run(real)),
                 (wake, 'deliver', self.deliver)):
             patcher = mock.patch.object(target, name, value)
@@ -70,7 +73,7 @@ class RouteCase(decisions.DecisionCase):
 
     def fake_run(self, real):
         def run(argv, *args, **kwargs):
-            if argv and argv[0] == common.ROUTER:
+            if argv and argv[0] == ROUTER_PATH:
                 self.runs.append({'argv': list(argv), 'cwd': kwargs.get('cwd')})
                 return self.answers.pop(0) if self.answers else answer()
             return real(argv, *args, **kwargs)
@@ -105,15 +108,15 @@ class Routed(RouteCase):
         rec = self.begin()
         [run] = self.runs
         brief = self.brief_of(rec)
-        self.assertEqual(run['argv'][:5], ['agrouter', '--cli', 'claude', '--prompt-file',
+        self.assertEqual(run['argv'][:5], [ROUTER_PATH, '--cli', 'claude', '--prompt-file',
                                            str(brief)])
         [call] = self.launch.calls
         argv = call['extra']['command']['argv']
         out = decide.result_file(self.flow, rec['id']).parent
-        self.assertEqual(argv[-6:], ['--add-dir', str(out), '--model', 'opus', '--effort', 'high'])
+        self.assertEqual(argv[-6:], ['--add-dir', str(out), '--model', 'claude-opus-5-5', '--effort', 'high'])
         [begun] = self.record(rec)['starts']
         self.assertEqual((begun['host'], begun['model'], begun['effort'], begun['source']),
-                         ('claude', 'opus', 'high', 'agrouter'))
+                         ('claude', 'claude-opus-5-5', 'high', 'agrouter'))
         self.assertEqual((begun['fail'], begun['reused'], begun['warned']), (None, False, False))
         self.assertEqual(begun['brief_sha'], hashlib.sha256(brief.read_bytes()).hexdigest())
         self.assertEqual(begun['job_sha'], rec['job_sha'])
@@ -165,12 +168,12 @@ class Reuse(RouteCase):
         self.assertEqual(len(self.runs), 1)
         first, second = self.record(rec)['starts']
         self.assertEqual((second['model'], second['effort'], second['source']),
-                         ('opus', 'high', 'agrouter'))
+                         ('claude-opus-5-5', 'high', 'agrouter'))
         self.assertEqual((first['reused'], second['reused']), (False, True))
         self.assertEqual((second['brief_sha'], second['job_sha']),
                          (first['brief_sha'], first['job_sha']))
         self.assertNotEqual(second['session'], first['session'])
-        self.assertEqual(self.flags(self.launch.calls[1]), ['--model', 'opus', '--effort', 'high'])
+        self.assertEqual(self.flags(self.launch.calls[1]), ['--model', 'claude-opus-5-5', '--effort', 'high'])
         self.deliver.assert_not_called()
 
     def test_a_changed_brief_gets_a_new_call(self):
@@ -182,7 +185,7 @@ class Reuse(RouteCase):
         first, second = self.record(rec)['starts']
         self.assertNotEqual(first['brief_sha'], second['brief_sha'])
         self.assertEqual((second['model'], second['effort'], second['reused']),
-                         ('sonnet', 'low', False))
+                         ('claude-sonnet-5-5', 'low', False))
 
     def test_a_failed_first_route_is_not_reused(self):
         self.answers.append(ERROR)
@@ -192,7 +195,20 @@ class Reuse(RouteCase):
         first, second = self.record(rec)['starts']
         self.assertEqual((first['source'], first['model']), ('default', None))
         self.assertEqual((second['source'], second['model'], second['reused']),
-                         ('agrouter', 'opus', False))
+                         ('agrouter', 'claude-opus-5-5', False))
+
+    def test_a_retry_is_routed_for_the_executor_that_launches_it(self):
+        """The config changes between two starts: the retry asks for Codex and gets Codex flags."""
+        rec = self.begin()
+        self.config('executor = codex\ncodex_sandbox = workspace-write\n')
+        self.answers.append(answer('gpt-6.2-sol', 'low', cli='codex'))
+        rec = self.fail_start(rec)
+        first, second = self.record(rec)['starts']
+        self.assertEqual((first['host'], second['host']), ('claude', 'codex'))
+        self.assertEqual((second['model'], second['source']), ('gpt-6.2-sol', 'agrouter'))
+        self.assertEqual(self.runs[1]['argv'][2], 'codex')
+        argv = self.launch.calls[-1]['extra']['command']['argv']
+        self.assertIn('gpt-6.2-sol', argv)
 
     def test_a_route_of_another_host_is_not_reused(self):
         route = {'host': 'codex', 'source': 'agrouter', 'model': 'x', 'job_sha': 'j',
@@ -261,6 +277,20 @@ class Failed(RouteCase):
         self.assert_default(rec, 'secret')
         stored = json.dumps([self.record(rec), self.flow_log('autopilot')])
         self.assertNotIn('sk-live', stored)
+
+    def test_a_key_line_of_a_story_section_makes_no_call(self):
+        """The brief joins the story lines: the check reads the lines as the epic has them."""
+        epic = ('### Story 1 \u2014 Add caching\n\n**Depends on:** none\n\n'
+                'Cache the list.\napi_key = sk-live-0123456789abcdef\nKeep it small.\n\n'
+                '**Done when:** the list is cached.\n')
+        found = {'path': 'docs/designs/x.md'}
+        with mock.patch.object(flows, 'step_text', return_value=(epic, found, '1')):
+            rec = self.begin('plan-prompt',
+                             {'story': '1', 'session': 'no-such-session', 'prompt': 'p1'})
+        self.assertEqual(self.runs, [])
+        self.assertFalse(self.brief_of(rec).exists())
+        self.assert_default(rec, 'secret')
+        self.assertNotIn('sk-live', json.dumps([self.record(rec), self.flow_log('autopilot')]))
 
     def test_a_brief_that_cannot_be_built_makes_no_call_and_starts_the_host_default(self):
         with mock.patch.object(decideroute.decidebrief, 'compose', side_effect=OSError('x')):
@@ -350,12 +380,12 @@ class Kills(RouteCase):
         self.assertEqual(self.launch.calls, [])
         saved = decide.read_record(self.flow, 'd1')
         [begun] = saved['starts']
-        self.assertEqual((begun['source'], begun['model']), ('agrouter', 'opus'))
-        self.assertEqual(saved['command']['argv'][-4:], ['--model', 'opus', '--effort', 'high'])
+        self.assertEqual((begun['source'], begun['model']), ('agrouter', 'claude-opus-5-5'))
+        self.assertEqual(saved['command']['argv'][-4:], ['--model', 'claude-opus-5-5', '--effort', 'high'])
         rec = self.advance(saved)  # the rerun of the conductor
         [call] = self.launch.calls
         self.assertEqual(call['sid'], begun['session'])
-        self.assertEqual(self.flags(call), ['--model', 'opus', '--effort', 'high'])
+        self.assertEqual(self.flags(call), ['--model', 'claude-opus-5-5', '--effort', 'high'])
         self.assertEqual(rec['state'], 'running')
         self.assertEqual(len(self.runs), 1)  # agrouter was not asked a second time
 
@@ -372,13 +402,24 @@ class Rows(RouteCase):
         self.assertEqual([r['decision'] for r in rows],
                          [first['ref'], second['ref'], third['ref']])
         self.assertEqual([(r['source'], r['model'], r['effort']) for r in rows],
-                         [('default', None, None), ('agrouter', 'opus', 'high'),
+                         [('default', None, None), ('agrouter', 'claude-opus-5-5', 'high'),
                           ('rule', None, None)])
         self.assertEqual(rows[1]['story'], '1')
         self.assertEqual(rows[1]['event'], 'run-failed')
         self.assertEqual(set(rows[0]), {'time', 'decision', 'event', 'story', 'session', 'host',
                                         'model', 'effort', 'source', 'reason', 'reused'})
         self.assertEqual(rows[1]['session'], second['session'])
+
+    def test_a_launched_start_of_an_earlier_record_is_a_default_row(self):
+        rec = self.begin()
+        saved = self.record(rec)
+        saved['starts'] = [{'session': 'old-session', 'time': 5, 'end': None, 'problem': None},
+                           {'session': None, 'time': 6, 'end': 6, 'problem': 'no-cli'}]
+        common.write_json(decide.decisions_dir(self.flow) / rec['id'] / 'decision.json', saved)
+        [row] = decideroute.start_rows(self.flow)
+        self.assertEqual((row['session'], row['source'], row['model'], row['reused']),
+                         ('old-session', 'default', None, False))
+        self.assertTrue(row['reason'])
 
     def test_a_start_that_never_launched_has_no_row(self):
         rec = self.begin(text=decisions.SECRET_TEXT)  # a failed start: no route

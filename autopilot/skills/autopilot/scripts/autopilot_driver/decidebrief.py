@@ -75,6 +75,26 @@ def story_raw(flow, info, sid):
         return saved_story(flow, info, sid)
 
 
+def story_lines(flow, info, sid):
+    """The story section of an epic with its source lines (for the secret check), else the text
+    of `story_raw`. The one-line brief of `story_raw` joins the lines, so a line that sets a key
+    would no longer start a line."""
+    if not sid:
+        return info.get('task')
+    texts = []
+    try:
+        texts.append(flows.step_text(flow, sid, worktree_of(info, sid) or info.get('repo'))[0])
+    except (flows.FlowError, OSError):
+        pass
+    saved = common.flow_dir(flow) / designstart.ACCEPTED
+    try:  # also the saved copy: a story may read from it when the file changes or is gone
+        texts.append(saved.read_text(encoding='utf-8', errors='replace'))
+    except OSError:
+        pass
+    raws = [design.step_raw(text, sid) for text in texts]
+    return '\n'.join(raw for raw in raws if raw) or story_raw(flow, info, sid)
+
+
 def saved_story(flow, info, sid):
     """The story text of the saved copy of the accepted epic, or None."""
     path = (info.get('design') or {}).get('path')
@@ -160,8 +180,9 @@ def compose(rec, info, event_text):
                    | set(decidejob.known_secrets(info.get('repo'))))
     story = story_raw(flow, info, sid)
     # the lines of the raw texts first: the secret-line check reads one line at a time, and the
-    # blocks below are in one line each (the story text of an epic is one line already)
-    raw = '\n'.join(decidejob.bounded(str(part or '')) for part in (event_text, story))
+    # blocks below are in one line each (the story of an epic is one line already: `story_lines` has its source lines)
+    raw = '\n'.join([decidejob.bounded(str(event_text or '')),
+                     str(story_lines(flow, info, sid) or '')])  # the story: all of it
     if decidejob.secret_in(raw, known):
         raise BriefError('secret')
     text = '\n'.join([
