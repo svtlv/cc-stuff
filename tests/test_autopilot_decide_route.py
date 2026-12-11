@@ -262,6 +262,35 @@ class Failed(RouteCase):
         stored = json.dumps([self.record(rec), self.flow_log('autopilot')])
         self.assertNotIn('sk-live', stored)
 
+    def test_a_brief_that_cannot_be_built_makes_no_call_and_starts_the_host_default(self):
+        with mock.patch.object(decideroute.decidebrief, 'compose', side_effect=OSError('x')):
+            rec = self.begin()
+        self.assertEqual(self.runs, [])
+        self.assert_default(rec, 'error')
+
+    def test_a_brief_that_cannot_be_written_makes_no_call_and_starts_the_host_default(self):
+        real = common.atomic_write
+
+        def write(path, *args, **kwargs):
+            if Path(path).name == decideroute.BRIEF_FILE:
+                raise OSError('disk full')
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(common, 'atomic_write', write):
+            rec = self.begin()
+        self.assertEqual(self.runs, [])
+        self.assertFalse(self.brief_of(rec).exists())
+        self.assert_default(rec, 'error')
+
+    def test_a_flow_id_that_is_not_plain_gets_a_log_note_and_no_line(self):
+        rec = {'flow': 'not a plain id', 'ref': 'x.d1', 'event': 'plan-prompt'}
+        begun = {'warned': True, 'fail': 'error', 'reason': 'x'}
+        with mock.patch.object(decideroute.common, 'log_decision') as log, \
+                mock.patch.object(decideroute.common, 'flow_dir'):
+            self.assertTrue(decideroute.announce(rec, begun, {}))
+        log.assert_called_once()
+        self.deliver.assert_not_called()
+
     def test_a_retry_that_fails_again_sends_a_second_line(self):
         self.answers.extend([ERROR, TIMEOUT])
         rec = self.begin()

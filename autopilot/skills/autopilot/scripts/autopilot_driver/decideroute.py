@@ -70,10 +70,10 @@ def event_text(rec):
         return ''
 
 
-def failed_route(host, fail, reason):
+def failed_route(host, fail, reason, job_sha=None):
     """A route that never reached agrouter: the host default and the class of the failure."""
     return {'host': host, 'model': None, 'effort': None, 'source': SOURCE_DEFAULT,
-            'reason': reason, 'fail': fail, 'brief_sha': None, 'job_sha': None,
+            'reason': reason, 'fail': fail, 'brief_sha': None, 'job_sha': job_sha,
             'reused': False}
 
 
@@ -103,14 +103,11 @@ def route_start(rec, info):
                 'reused': False}
     try:
         text, brief_sha = decidebrief.compose(rec, info, event_text(rec))
-    except decidebrief.BriefError as exc:  # a secret: nothing is stored, nothing is sent
-        return {**failed_route(host, exc.fail, SECRET_REASON), 'job_sha': rec.get('job_sha')}
-    except OSError:
-        return {**failed_route(host, FAIL_ERROR, BRIEF_REASON), 'job_sha': rec.get('job_sha')}
-    try:
         common.atomic_write(brief, text)
+    except decidebrief.BriefError as exc:  # a secret: nothing is stored, nothing is sent
+        return failed_route(host, exc.fail, SECRET_REASON, rec.get('job_sha'))
     except OSError:
-        return {**failed_route(host, FAIL_ERROR, BRIEF_REASON), 'job_sha': rec.get('job_sha')}
+        return failed_route(host, FAIL_ERROR, BRIEF_REASON, rec.get('job_sha'))
     earlier = reusable(rec, host, brief_sha)
     if earlier:
         return earlier

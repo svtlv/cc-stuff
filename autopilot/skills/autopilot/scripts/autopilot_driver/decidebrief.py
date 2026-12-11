@@ -64,16 +64,15 @@ def worktree_of(info, sid):
     return found if found and Path(found).is_dir() else None
 
 
-def story_text(flow, info, sid):
-    """The story section in one line: the epic file, else the copy of the accepted epic that the
-    flow saved, else the fixed line. A flow event with no story gets the flow task."""
+def story_raw(flow, info, sid):
+    """The story section as written: the epic file, else the copy of the accepted epic that the
+    flow saved. A flow event with no story gets the flow task. None when there is no text."""
     if not sid:
-        return line(info.get('task'), STORY_CHARS) or NO_TEXT
+        return info.get('task')
     try:
-        found = flows.step_description(flow, sid, worktree_of(info, sid) or info.get('repo'))[0]
+        return flows.step_description(flow, sid, worktree_of(info, sid) or info.get('repo'))[0]
     except flows.FlowError:  # a gone file, or an epic that has no such story
-        found = saved_story(flow, info, sid)
-    return line(found, STORY_CHARS) if found else NO_TEXT
+        return saved_story(flow, info, sid)
 
 
 def saved_story(flow, info, sid):
@@ -159,15 +158,18 @@ def compose(rec, info, event_text):
     record = conductrec.read(flow)
     known = sorted(set(decidejob.known_secrets(rec.get('folder')))
                    | set(decidejob.known_secrets(info.get('repo'))))
-    # the lines of the raw text first: the secret-line check reads one line at a time
-    if decidejob.secret_in(decidejob.bounded(event_text), known):
+    story = story_raw(flow, info, sid)
+    # the lines of the raw texts first: the secret-line check reads one line at a time, and the
+    # blocks below are in one line each (the story text of an epic is one line already)
+    raw = '\n'.join(decidejob.bounded(str(part or '')) for part in (event_text, story))
+    if decidejob.secret_in(raw, known):
         raise BriefError('secret')
     text = '\n'.join([
         HEADER,
         f"Event: {rec['event']} (decision {rec['ref']}, flow {flow})",
         f"Ids: {ids_text(rec.get('subject'))}",
         f"Event text: {line(event_text, EVENT_CHARS) or 'none'}",
-        f"{'Story section' if sid else 'Flow task'}: {story_text(flow, info, sid)}",
+        f"{'Story section' if sid else 'Flow task'}: {line(story, STORY_CHARS) or NO_TEXT}",
         f'Stage: {stage_text(info, record, sid)}',
         f'Done: {done_text(info, record, sid)}',
         changes_text(flow, sid)])

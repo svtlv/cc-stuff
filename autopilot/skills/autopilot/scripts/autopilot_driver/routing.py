@@ -68,7 +68,6 @@ CHEAPEST = {'claude': 'haiku', 'codex': 'gpt-6-luna'}  # the catalog has no pric
 WATCH_EFFORT = 'low'
 TIMEOUT_S = 20
 DEFAULT_SOURCE = 'host-default'
-DECIDER = 'decider'  # the role of a decision model start
 # the fail classes of a route that fell back to the host default
 FAIL_TIMEOUT, FAIL_ERROR, FAIL_NO_DECISION, FAIL_CONFIG = 'timeout', 'error', 'no-decision', 'config'
 
@@ -363,15 +362,9 @@ def route_decision(event_type, brief_path, host, repo):
     """
     if event_type not in TYPES or event_type == 'watch':
         raise ValueError(f'a decision model has no route type {event_type!r}')
-    if not uses_router(repo):
-        route = host_default('this repository uses no router: agrouter was not called',
-                             source='rule', by='rule')
-    else:
-        path = readable_brief(brief_path)
-        route = ask_agrouter(host, path, repo, catalog_or_none(repo)) if path else host_default(
-            f'the brief file {Path(brief_path).absolute()} was not found or not readable',
-            fail=FAIL_ERROR)
-    source = 'default' if route['source'] == DEFAULT_SOURCE else route['source']
+    route = route_agent(event_type, brief_path, host, repo)
+    source = 'rule' if route['by'] == 'rule' else (
+        'default' if route['source'] == DEFAULT_SOURCE else route['source'])
     return {'model': route['model'], 'effort': route['effort'], 'source': source,
             'reason': route['reason'], 'fail': route['fail']}
 

@@ -327,6 +327,13 @@ class Secrets(BriefCase):
                 self.compose(text)
             self.assertEqual(ctx.exception.fail, 'secret')
 
+    def test_a_secret_line_in_the_flow_task_fails(self):
+        # the brief shows the task in one line, so the check reads the raw lines of the task
+        self.edit(task='plan it\napi_key = abcdef123456')
+        with self.assertRaises(decidebrief.BriefError) as ctx:
+            self.compose(story=None)
+        self.assertEqual(ctx.exception.fail, 'secret')
+
     def test_a_masked_value_is_no_secret(self):
         self.compose('api_key = <set>')
 
