@@ -1245,13 +1245,13 @@ class Checks(DecisionCase):
         self.assertEqual((rec['state'], rec['outcome'], rec['check'], rec['problem']),
                          ('settled', outcome, 'ok', None))
 
-    def assert_failed(self, rec, reason):
+    def assert_failed(self, rec, reason, asked=True):
         """A failed check: `gave-up` with the reason class in the record and the flow log, no
-        retry, and the driver question."""
+        retry, and the driver question (asked False: the state refuted a fix, no question)."""
         self.assertEqual((rec['state'], rec['outcome'], rec['problem'], rec['check']),
                          ('settled', 'gave-up', reason, reason))
         self.assertEqual(len(rec['starts']), 1)
-        self.assertTrue(rec['driver_question'])
+        self.assertEqual(bool(rec['driver_question']), asked)
         settled = [e for e in self.flow_log('autopilot')
                    if e.get('decision') == rec['ref'] and e.get('kind') == 'decision']
         self.assertEqual(settled[-1]['reason'], reason)
@@ -1385,18 +1385,27 @@ class Checks(DecisionCase):
                                  ('checking', 'pending', None))
                 self.assertEqual(self.advance(rec)['state'], 'checking')
                 answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
-                rec = self.advance(rec)
+                with mock.patch.object(ciwait, 'POLL_S', 60):  # no second lookup in a minute
+                    self.assertEqual(self.advance(rec)['state'], 'checking')
+                rec = self.advance(self.check_due(rec))
                 self.assert_kept(rec, 'fixed')
                 self.assertEqual(len(rec['starts']), 1)
                 notes = [e for e in self.flow_log('decision-model')
                          if e.get('decision') == rec['ref']]
                 self.assertEqual(len(notes), 1)  # the summary is logged once
 
+    def check_due(self, rec):
+        """The last check of a `checking` decision is old: the next advance checks again."""
+        flow, did = decide.parse_ref(rec['ref'])
+        decide.save(dict(decide.read_record(flow, did), checked=0))
+        return rec
+
     def model_ended_long_ago(self, rec, seconds):
-        """Move the end of the newest start of the decision back by seconds."""
+        """Move the end of the newest start of the decision, and its last check, back by seconds."""
         flow, did = decide.parse_ref(rec['ref'])
         old = decide.read_record(flow, did)
         old['starts'][-1]['end'] -= seconds
+        old['checked'] -= seconds
         decide.save(old)
 
     def test_ci_checks_that_stay_not_final_fail_after_the_wait(self):
@@ -1423,7 +1432,9 @@ class Checks(DecisionCase):
                 self.assertEqual((rec['state'], rec['check'], rec.get('outcome')),
                                  ('checking', reason, None))
                 answer.write_text(ci_checks('SUCCESS'), encoding='utf-8')
-                rec = self.advance(rec)
+                with mock.patch.object(ciwait, 'POLL_S', 60):  # no second lookup in a minute
+                    self.assertEqual(self.advance(rec)['state'], 'checking')
+                rec = self.advance(self.check_due(rec))
                 self.assert_kept(rec, 'fixed')
                 self.assertEqual(len(rec['starts']), 1)
 
@@ -1437,11 +1448,12 @@ class Checks(DecisionCase):
             rec = self.outcome('ci-failed', subject, 'fixed')
             self.assertEqual(rec['check'], 'pending')
             self.model_ended_long_ago(rec, 61)  # now the failed checks are those of the fix
-            self.assert_failed(self.advance(rec), 'checks')
+            self.assert_failed(self.advance(rec), 'checks', asked=False)
 
     def test_fixed_merge_conflict(self):
         self.edit_flow_json(self.flow, steps={'2': {'state': 'blocked', 'conflicts': ['a.py']}})
-        self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge')
+        self.assert_failed(self.outcome('merge-conflict', {'story': '2'}, 'fixed'), 'no-merge',
+                           asked=False)  # the fix cycle starts the next attempt
         rec = self.outcome('merge-conflict', {'story': '2'}, 'fixed',
                            then=lambda: self.edit_flow_json(self.flow, steps={
                                '2': {'state': 'done', 'merged_sha': 'abc123'}}))

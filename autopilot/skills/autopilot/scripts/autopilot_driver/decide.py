@@ -7,10 +7,12 @@ the decision is `settled`:
     advance(ref) ──► running | lost (fix: AP resume <session>) | checking | settled
                        └─ the session ended: the strict read of result.json, the check of the
                           outcome against the real state (`decidecheck`): a state that is not
-                          final yet (the CI of a fix runs) is `checking` until each advance finds
-                          it final, at most `decidejob.CHECK_WAIT_S` after the end of the model;
-                          a failed check settles `gave-up`; a missing, wrong or `gave-up` result gets one retry with the
-                          same job bytes, else the decision settles `gave-up` with one question;
+                          final yet (the CI of a fix runs) is `checking` until an advance finds
+                          it final (one check each `ciwait.POLL_S`), at most
+                          `decidejob.CHECK_WAIT_S` after the end of the model;
+                          a failed check settles `gave-up` (no question for a fix that the state
+                          refutes: `decidecheck.REFUTED`); a missing, wrong or `gave-up` result
+                          gets one retry with the same job bytes, else `gave-up` with one question;
                           a session that the user stopped gets no retry
 
 The folder `<flow_dir>/decisions/<id>/` holds `job.md` (the driver writes it once), `out/result.json`
@@ -54,8 +56,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    capabilities, common, decidecheck, decidejob, decidelaunch, docsconfig, flows, gate, guard,
-    hostenv, questions, sessions, toolcheck)
+    capabilities, ciwait, common, decidecheck, decidejob, decidelaunch, docsconfig, flows,
+    gate, guard, hostenv, questions, sessions, toolcheck)
 from .timing import load_policy
 
 DRIVER = 'driver'               # the sender of the driver question
@@ -467,6 +469,8 @@ def summary_line(rec, summary):
 
 def ended(rec, begun, sid, status):
     """The session of the newest start ended: read and check its result, or retry."""
+    if rec.get('state') == 'checking' and common.now() - (rec.get('checked') or 0) < ciwait.POLL_S:
+        return None  # a check can be a lookup of the host: no more of them than in the CI wait
     begun.update(end=begun.get('end') or common.now(), status=status, newest=sid)
     result, problem = read_result(rec)
     if result is None:
@@ -482,7 +486,7 @@ def ended(rec, begun, sid, status):
     ok, why = decidecheck.check(rec, result)  # the real state, never the model text
     rec['check'] = 'ok' if ok else why
     if why in decidecheck.NOT_FINAL and common.now() - begun['end'] < decidejob.CHECK_WAIT_S:
-        rec.update(state='checking', fix=None)  # the CI of a fix runs: the next advance checks
+        rec.update(state='checking', fix=None, checked=common.now())  # the CI of a fix runs
         save(rec)
         return None
     if not ok:
@@ -536,7 +540,7 @@ def drop_questions(rec, why):
 
 def settle(rec, outcome, problem=None):
     """Record the outcome and log it. `gave-up` cancels the open questions of the model and adds
-    the driver question, unless the flow is quiet."""
+    the driver question, unless the flow is quiet or the real state refuted a fix."""
     rec.update(outcome=outcome, problem=problem, fix=None,
                state='asking' if outcome == 'gave-up' else 'settled')
     save(rec)
@@ -569,7 +573,8 @@ def ask(rec):
     gave up, then settle it."""
     drop_questions(rec, 'the decision model gave up')
     qid = asked_before(rec)
-    if qid is None and not flow_quiet(rec['flow']):  # right before: questions.add reopens
+    if qid is None and rec.get('problem') not in decidecheck.REFUTED \
+            and not flow_quiet(rec['flow']):  # right before: questions.add reopens
         try:
             qid = questions.add(rec['flow'], DRIVER, question_text(rec),
                                 'the decision model did not settle the event; the flow '

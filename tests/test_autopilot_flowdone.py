@@ -20,7 +20,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    common, flowdone, flows, flowtext, flowwatch, hooks, qnudge, questions, recover,
+    common, conductrec, flowdone, flows, flowtext, flowwatch, hooks, qnudge, questions, recover,
     sessions, steps, wake, wakecmd, wakeplan, watchdog)
 from autopilot_driver.supervisor import attention  # noqa: E402
 import test_autopilot_flowcmd as flowcmds  # noqa: E402  (module imports: no test runs twice)
@@ -71,6 +71,24 @@ class Finished(unittest.TestCase):
         work = dict(self.COMPLEX, steps={'1': {'state': 'queued'}})
         for info in (work, dict(self.COMPLEX, epic={}), dict(self.SIMPLE, publish=None), {}):
             self.assertFalse(flowdone.flow_finished(info), info)
+
+
+class OpenConflict(FlowState):
+    """A merge conflict is work left while the flow has a conductor that did not end."""
+
+    def test_only_a_conductor_that_did_not_end_keeps_the_flow_open(self):
+        info = dict(Finished.COMPLEX, flow='f1', steps={
+            '1': {'state': 'done'}, '2': {'state': 'blocked', 'conflicts': ['a.py']}})
+        common.write_json(flows.flow_file('f1'), info)
+        self.assertTrue(flowdone.flow_finished(info))  # a chat flow: the old rule
+        for state, finished in (('running', False), ('waiting', False), ('done', True),
+                                ('stopped', True)):
+            with self.subTest(state=state):
+                conductrec.update('f1', state=state)
+                self.assertIs(flowdone.flow_finished(info), finished)
+        conductrec.update('f1', state='running')
+        by_hand = dict(info, steps={'1': {'state': 'blocked'}})
+        self.assertTrue(flowdone.flow_finished(by_hand))
 
 
 class EpicPublished(unittest.TestCase):

@@ -23,8 +23,9 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 from autopilot_driver import (  # noqa: E402
-    ciwait, common, conductci, conductend, conductfix, conductprompt, conductrec, decide, decidejob,
-    epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish, questions, steps, wake)
+    ciwait, common, conductci, conductend, conductfix, conductprompt, conductrec, control,
+    decide, decidejob, epicmerge, flowdone, flows, flowtext, flowwatch, journal, publish,
+    questions, steps, wake)
 from test_autopilot import python_tool  # noqa: E402
 import test_autopilot_conductor_fail as fail_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_handoff as handoff_tests  # noqa: E402  (the fake gh)
@@ -625,6 +626,53 @@ class Checks(EndCase):
         self.advance()
         self.assertEqual(len(self.decisions(CI)), 3)
 
+    def test_two_fixes_with_checks_that_fail_again_need_no_answer_before_the_limit(self):
+        first = self.fail_checks()
+        for attempt in range(conductfix.ATTEMPTS):
+            self.assertEqual(self.open_questions(), [])  # nobody has to answer between them
+            self.assertEqual(len(self.decisions(CI)), attempt + 1)
+            self.model_ends(self.newest(CI), {'outcome': 'fixed', 'summary': 'fixed the test'})
+            self.assertIsNone(self.advance())
+        self.assertEqual((self.decision(first)['problem'], self.decision(first)['driver_question']),
+                         ('checks', None))
+        q = self.asked(CI)
+        self.assertEqual([o['qid'] for o in self.open_questions()], [q['qid']])
+        self.assertEqual((len(self.decisions(CI)), self.merges), (2, []))
+
+    def test_try_the_decision_again_starts_no_model_for_checks_that_pass_now(self):
+        ref = self.fail_checks()
+        qid = self.model_gives_up(ref)
+        self.advance()
+        self.checks_pass()  # the user fixed the cause while the question was open
+        self.choose(qid, RETRY)
+        self.advance()
+        self.assertEqual((self.stage(), self.decisions(CI)), ('merge', [ref]))
+
+    def test_a_publish_that_did_not_end_runs_again_before_the_merge(self):
+        self.to_ci()
+        # `publish` of a fix pushed its commit, and a kill came before it found the request
+        flows.record_step(self.flow, '1', drop=publish.NO_PR)
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ci'], self.merges), ('ran', None, []))
+        self.advance()
+        self.assertEqual((self.stage(), self.step_info()['pr'], len(self.publishes)),
+                         ('ci', request('1'), 2))
+        self.assertEqual(self.open_questions(), [])
+
+    def test_a_story_that_the_user_merges_waits_for_the_model_of_its_checks(self):
+        for lost in (False, True):  # lost: a kill left the decision out of the record
+            with self.subTest(lost=lost):
+                ref = self.fail_checks() if not lost else self.decisions(CI)[0]
+                if lost:
+                    conductrec.update_story(self.flow, '1', fix={}, stage='ci')
+                self.set_done(self.flow, '1')
+                self.advance()
+                self.assertEqual((self.stage(), self.stops), ('ci', []))
+        self.checks_pass()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+        self.advance()
+        self.assertEqual((self.stage(), self.open_questions()), ('ended', []))
+
     def test_try_again_sees_a_fix_of_the_user_with_a_spent_budget(self):
         self.to_ci()
         self.checks_fail()
@@ -857,6 +905,87 @@ class Merges(EndCase):
         self.advance()
         self.assertEqual((self.stage(), self.story()['ask'], self.open_questions()),
                          ('ended', None, []))
+
+    def test_the_question_of_the_model_goes_when_the_user_merges_the_story(self):
+        self.conflict()
+        self.model_asks_user(MERGE)
+        self.assertEqual(len(self.open_questions()), 1)
+        self.set_done(self.flow, '1')
+        self.advance()
+        self.assertEqual((self.stage(), self.open_questions()), ('ended', []))
+
+    def test_a_conflict_goes_on_when_the_epic_has_an_early_draft_request(self):
+        self.only_story_1()
+        self.edit_flow_json(self.flow, epic={**EPIC, 'pr': EPIC_PR, 'published_at': 1})
+        ref = self.conflict()
+        info = flows.load_flow(self.flow)
+        # the watchdog starts a lost conductor again
+        self.assertIsNotNone(conductrec.pending(self.flow, flowdone.flow_finished(info), info))
+        qid = self.model_asks_user(MERGE)
+        self.restart()
+        self.choose(qid, 'Ours')
+        self.advance()
+        self.assertEqual(len(self.decisions(MERGE)), 2)
+        self.model_merges()
+        self.kept = []
+        self.model_ends(self.newest(MERGE), {'outcome': 'fixed', 'summary': 'merged'})
+        self.conductor.step()
+        self.assertEqual((self.states()['1'], self.stage()), ('done', 'ended'))
+        self.assertNotEqual(self.newest(MERGE), ref)
+
+    def test_a_story_that_leaves_its_conflict_stops_the_model(self):
+        for state in ('failed', 'queued'):
+            with self.subTest(state=state):
+                if state == 'queued':  # the same story again, with a new conflict
+                    flows.set_step(self.flow, '1', 'queued')
+                    self.advance()
+                ref = self.conflict()
+                model = self.decision(ref)['session']
+                flows.set_step(self.flow, '1', state, reason='by hand')
+                self.advance()
+                self.assertIn(model, self.stops)
+                self.assertEqual((self.decision(ref)['state'], self.decision(ref)['problem']),
+                                 ('settled', 'session-stopped'))
+                self.assertEqual(self.open_questions(), [])
+                self.assertEqual(self.stage(), 'ended' if state == 'failed' else 'plan')
+                self.merges.clear()
+
+    def test_a_failed_story_leaves_no_question_behind(self):
+        self.conflict()
+        self.two_attempts(MERGE)
+        self.asked(MERGE)
+        flows.set_step(self.flow, '1', 'failed', reason='by hand')
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['ask'], self.open_questions()),
+                         ('ended', None, []))
+
+    def test_a_requeue_waits_for_a_model_that_cannot_be_stopped(self):
+        self.conflict()
+        flows.set_step(self.flow, '1', 'queued')
+        with mock.patch.object(control, 'stop_session', side_effect=flows.FlowError('busy')):
+            self.advance()
+            self.assertEqual(self.stage(), 'merge')  # no new plan next to the old model
+        self.advance()
+        self.assertEqual(self.stage(), 'plan')
+
+    def test_a_story_that_is_blocked_by_hand_after_a_requeue_ends(self):
+        self.conflict()
+        flows.set_step(self.flow, '1', 'queued')
+        self.advance()
+        flows.set_step(self.flow, '1', 'blocked', reason='by hand')
+        self.advance()
+        self.assertEqual((self.step_info().get('conflicts'), self.stage()), (None, 'ended'))
+
+    def test_a_cleanup_that_is_refused_gets_a_note_and_the_story_ends(self):
+        def locked():
+            raise common.LockTimeout('git.lock is held')
+        self.to_merge()
+        self.kept = ['it has changes']
+        self.advance()
+        self.merge_results = [locked]
+        self.advance()
+        [entry] = self.notes('the cleanup of story 1 is not complete')
+        self.assertEqual((entry['reason'], self.stage()), ('git.lock is held', 'ended'))
 
     def test_a_cleanup_that_is_kept_gets_one_more_try_and_a_note(self):
         self.to_merge()
@@ -1131,13 +1260,13 @@ class NewerRun(EndCase):
         story = self.story()
         self.assertEqual((story['stage'], story['run_session'], story['ci']), ('run', new, None))
         self.assertEqual(self.cycle(CI)['base'], 1)
+        self.assertEqual(self.stops, [self.decision(ref)['session']])  # its model works no more
         self.advance()
         self.end(new)
         self.advance()
         self.advance()
         self.assertEqual((self.stage(), self.publishes[-1][1]), ('ci', new))
-        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'an old fix'})
-        self.advance()  # the old `fixed` does not count for the new run
+        self.advance()  # the old decision does not count for the new run
         self.assertEqual((self.stage(), len(self.decisions(CI))), ('ci', 2))
 
     def test_its_open_question_is_cancelled(self):
@@ -1149,6 +1278,30 @@ class NewerRun(EndCase):
         self.advance()
         self.assertEqual((self.story()['run_session'], self.story()['ask'],
                           self.open_questions()), (new, None, []))
+
+
+    def test_the_question_of_its_model_is_cancelled(self):
+        self.to_ci()
+        self.checks_fail()
+        self.advance()
+        self.model_asks_user(CI)
+        self.assertEqual(len(self.open_questions()), 1)
+        self.resume(self.story()['run_session'], 'run')
+        self.advance()
+        self.assertEqual((self.stage(), self.open_questions()), ('run', []))
+
+    def test_a_fix_whose_checks_still_run_does_not_hold_the_new_run(self):
+        self.to_ci()
+        self.checks_fail()
+        self.advance()
+        ref = self.newest(CI)
+        self.checks_run()
+        self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
+        self.advance()
+        self.assertEqual(self.decision(ref)['state'], 'checking')
+        new = self.resume(self.story()['run_session'], 'run')
+        self.advance()
+        self.assertEqual((self.stage(), self.story()['run_session'], self.stops), ('run', new, []))
 
 
 class Epic(EndCase):
@@ -1224,6 +1377,14 @@ class Epic(EndCase):
         self.assertEqual(self.step()['conductor'], 'quiet')
         self.assertIs(conductend.epic(self.conductor, flows.load_flow(self.flow)), True)
         self.assertEqual(len(self.epics), 1)
+
+    def test_a_flow_that_the_user_ended_gets_no_request(self):
+        self.last_story()
+        self.assertIsNone(self.step())
+        older = flows.load_flow(self.flow)  # the read of the pass
+        self.edit_flow_json(self.flow, state=flows.DONE)
+        self.assertIs(conductend.epic(self.conductor, older), True)
+        self.assertEqual((self.epics, flows.load_flow(self.flow)['epic'].get('pr')), ([], None))
 
     def test_a_failed_or_blocked_story_gives_no_request(self):
         self.to_merge()

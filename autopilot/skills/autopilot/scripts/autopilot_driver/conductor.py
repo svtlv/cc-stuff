@@ -1,6 +1,6 @@
 """The conductor of a complex flow (Story 4): `AP flow conduct --flow <flow>`.
 
-A detached driver process runs the design stage of a COMPLEX flow with no worker and no chat. It
+A detached driver process runs the stages of a COMPLEX flow with no worker and no chat. It
 is behind the key `driver_steps` (`timing.driver_steps`, off by default). `flowcmd` starts it
 through `conductlaunch` when the kind of a flow becomes `complex`.
 
@@ -16,9 +16,10 @@ through `conductlaunch` when the kind of a flow becomes `complex`.
                                                   design start      the stop path
                                                         │           (record stopped)
                                                         ▼
-                                    the step `stories` (conductstory, Story 11): the plan and the
-                                    run of each ready story; the record `done` when each story is
-                                    done, failed or blocked
+                                    the step `stories` (conductstory): the plan and the run of
+                                    each ready story, then its publish, CI wait and merge, and
+                                    the epic pull request (conductend); the record `done` when
+                                    each story ended and the epic step is done
 
 Note: each box is one step of the record `conductor.json` (conductrec). A conductor that starts
 again reads the record first and continues at the same step.
@@ -533,7 +534,9 @@ def cmd_flow_conduct(args):
 def add_parsers(flow):
     """The sub-parser of `flow conduct`; flow: the `flow` sub-parsers."""
     s = flow.add_parser('conduct', help='the conductor of a complex flow (driver_steps = on): '
-                                        'runs the design stage with no worker and no chat')
+                                        'runs the design, the stories with their publish, CI '
+                                        'wait and merge, and the epic pull request, with no '
+                                        'worker and no chat')
     s.add_argument('--flow', required=True)
     s.add_argument('--by', default='user', choices=conductlaunch.BY, help='who started it')
     s.add_argument('--env-file', help='the clean environment of a service-manager start')

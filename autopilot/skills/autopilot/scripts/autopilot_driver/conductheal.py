@@ -124,9 +124,10 @@ def registering(newest, st):
     return common.now() - (meta.get('created') or 0) < sessions.REGISTER_WAIT_S
 
 
-def stop_old(flow, sid, session):
-    """True when the old session of a story that is queued again no longer runs: it ended with
-    no runner, or it is stopped now (the newest of its resume chain). False when the stop failed,
+def stop_old(flow, sid, session, why=None):
+    """True when the old session of a story no longer runs: it ended with no runner, or it is
+    stopped now (the newest of its resume chain). why: the reason; default: the story is queued
+    again. False when the stop failed,
     or a supervisor may still register: the caller keeps the session id and tries again, since
     the launcher refuses a new plan session for the same story text while the old one is active.
     A missing or dead supervisor is no proof: its runner can live, or a late supervisor can start
@@ -164,8 +165,8 @@ def stop_old(flow, sid, session):
     try:
         refuse_orphan(folder, st)
         done = control.stop_session(folder, by='conductor',
-                                    reason=f'story {sid} is queued again: its old work is '
-                                           'superseded')
+                                    reason=why or f'story {sid} is queued again: its old work '
+                                                  'is superseded')
         # the supervisor can die while the stop runs, after the state above was read: it can
         # also save the pid of a runner that the stop did not see. An account switch can replace
         # the session during the stop: the stop then follows it, so check that one too
@@ -178,7 +179,7 @@ def stop_old(flow, sid, session):
     except FAILED_STARTS as exc:
         return refused(exc)
     conductprompt.note(flow, f'the conductor stopped the session {newest} of story {sid}',
-                       'the story is queued again: the new plan session replaces it')
+                       why or 'the story is queued again: the new plan session replaces it')
     return True
 
 

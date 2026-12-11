@@ -9,11 +9,13 @@ or while a conflict stopped its merge:
                   ▼ yes
          ┌──► one decision model ──┬─► fixed: FIXED, the driver checked the fix
          │                         ├─► asked: the queue question waits for its answer ──┐
-         │                         └─► gave-up: `Try the decision again` ───────────────┤
+         │                         ├─► gave-up: `Try the decision again` ───────────────┤
+         │                         └─► a wrong `fixed`: the checks fail again, no merge ┤
          └──────────────────────────── the next attempt ◄───────────────────────────────┘
 
 Note: one attempt is one decision model. Each stop answer runs the stop path of the conductor. The
-retry of `decide` for a lost result is inside one attempt and does not count.
+retry of `decide` for a lost result is inside one attempt and does not count. A fix that the driver
+checked and found wrong is a used attempt: the next one starts with no question.
 
 Rules:
 - The story record keeps the cycle of each event in `fix` (`conductrec`): the decisions (`refs`),
@@ -28,20 +30,26 @@ Rules:
 - The flow budget (`decidejob.MAX_FLOW_STARTS`) also ends the cycle: the same limit question.
 - A question with no answer (it was cancelled) gives the limit question: no answer can be applied.
 - A quiet flow starts nothing, and no decision moves on in it.
-- A story that needs no fix any more (it is merged, or a newer run replaced its work) goes to
-  `settled`: the open decision ends first, and nobody answers its question.
+- `Try the decision again` first checks the real state again: the checks can pass now (slow checks,
+  a fix of the user). Then the cause is gone, and no model starts.
+- A story that needs no fix any more goes to `settled`: nobody answers the question of its open
+  decision. The model of a merged story ends first. A story that a newer run, a requeue or an end
+  with no merge took away stops its model: it would commit in the worktree of the new work.
 - The event text holds the ids, the counts and the conflict files, for the model only. A driver
   question gets none of it. Nothing goes through `wake.deliver`.
 
-Layer: it imports `conductprompt`, `conductrec`, `decide`, `decidejob`, `flows` and `questions`.
-Its caller is `conductend`, which gives its own question function (`ask`).
+Layer: it imports `conductheal`, `conductprompt`, `conductrec`, `decide`, `decidecheck`,
+`decidejob`, `flows` and `questions`. Its caller is `conductend`, which gives its own question
+function (`ask`).
 """
-from . import conductprompt, conductrec, decide, decidejob, flows, questions
+from . import (
+    conductheal, conductprompt, conductrec, decide, decidecheck, decidejob, flows, questions)
 
 CI, MERGE = 'ci-failed', 'merge-conflict'  # the events; also the `why` of their limit question
 ATTEMPTS = 2                   # the decisions of one cycle
 FIXED, WAIT = 'fixed', 'wait'  # the results of `handle` that are no stop
 ENTRY = {'refs': [], 'answered': False, 'answer': None, 'base': 0, 'exhausted': False}
+LIVE = ('starting', 'running', 'lost')  # the states of a decision whose model can still work
 MAX_FILES = 20                 # the conflict files that the event text names
 
 note = conductprompt.note
@@ -78,10 +86,11 @@ def renew(flow, sid, event):
     return save(flow, sid, event, base=len(entry['refs']), exhausted=False)
 
 
-def settled(flow, sid, story, why):
+def settled(flow, sid, story, why, stop=False):
     """Follow the newest decision of each event to its end and cancel its open question (why): no
     fix is needed any more. False while a decision model runs. A decision that a kill left with no
-    ref in the record counts too."""
+    ref in the record counts too. stop: stop a model that still runs; then False only when the
+    stop failed (the next call tries again), and a check of its fix is not waited for."""
     done = True
     url = (story['ci'] or {}).get('url')
     for event, subject in ((CI, {'story': sid, 'pr': url}), (MERGE, {'story': sid})):
@@ -91,8 +100,11 @@ def settled(flow, sid, story, why):
         if ref is None:
             continue
         view = decide.advance(ref)
+        if stop and view.get('state') in LIVE \
+                and conductheal.stop_old(flow, sid, view['session'], why):
+            view = decide.advance(ref)
         if view.get('state') != 'settled':
-            done = False
+            done = done and stop and view.get('state') not in LIVE  # `checking`: no model runs
             continue
         qid = view.get('qid' if view.get('outcome') == 'asked' else 'driver_question')
         q = conductprompt.find_question(flow, qid)
@@ -208,10 +220,15 @@ def asked(conductor, sid, event, entry, view, ask, attempt):
 
 def gave_up(conductor, event, view, attempt):
     """The decision gave up: wait for its driver question. `Try the decision again` is the next
-    attempt, each other answer runs the stop path."""
+    attempt, or FIXED when the cause is gone now; each other answer runs the stop path. A fix that
+    the driver found wrong has no question: the next attempt starts."""
+    if view.get('problem') in decidecheck.REFUTED:
+        return attempt()
     q = conductprompt.find_question(conductor.flow, view.get('driver_question'))
     if q is not None and flows.unanswered(q):
         return WAIT
     if conductprompt.chosen(q) != conductprompt.RETRY:
         return conductor.stop(f'{event} decision stopped')
+    if decidecheck.check(view, {'outcome': 'fixed'})[0]:
+        return FIXED
     return attempt()

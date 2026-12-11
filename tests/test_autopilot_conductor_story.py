@@ -1355,7 +1355,11 @@ class EndRule(StoryCase):
             self.assertTrue(conductstory.requeued({'state': 'queued'}, {'stage': stage}))
             self.assertFalse(conductstory.requeued({'state': 'running'}, {'stage': stage}))
         self.ran()
-        fix = {'ci-failed': {'refs': ['d-1', 'd-2'], 'answered': True, 'answer': ['q', 'a'],
+        refs = [decide.ref_of(self.flow, did) for did in ('d1', 'd2')]
+        common.write_json(decide.folder(self.flow, 'd2') / 'decision.json', {
+            'id': 'd2', 'ref': refs[1], 'flow': self.flow, 'event': 'ci-failed',
+            'state': 'settled', 'outcome': 'gave-up'})
+        fix = {'ci-failed': {'refs': refs, 'answered': True, 'answer': ['q', 'a'],
                              'base': 0, 'exhausted': True}}
         conductrec.update_story(self.flow, '1', stage='ci', fix=fix,
                                 ci={'url': 'https://github.com/o/r/pull/1', 't': 1, 'checks': {}})
@@ -1367,7 +1371,7 @@ class EndRule(StoryCase):
         self.assertEqual((story['plan_session'], story['superseded'], story['ci']),
                          (None, [old], None))
         # the old decisions stay: the new cycle starts after them
-        self.assertEqual(story['fix'], {'ci-failed': {'refs': ['d-1', 'd-2'], 'base': 2}})
+        self.assertEqual(story['fix'], {'ci-failed': {'refs': refs, 'base': 2}})
 
 
 class Readers(Conducted):

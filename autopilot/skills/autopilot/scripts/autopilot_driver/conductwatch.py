@@ -1,7 +1,8 @@
 """The watchdog pass of the conductors (Story 4): a lost conductor of a flow starts again.
 
-The conductor (`AP flow conduct`) runs the design stage and the story stages of a complex flow
-with no worker and no chat (`driver_steps = on`). When its process dies, the record `conductor.json` keeps its step.
+The conductor (`AP flow conduct`) runs the design stage, the story stages and the end stages of a
+complex flow with no worker and no chat (`driver_steps = on`). When its process dies, the record
+`conductor.json` keeps its step.
 Each watchdog check looks at each record:
 
     no work      the flow is not an active complex flow, it is finished, the record is `done`,

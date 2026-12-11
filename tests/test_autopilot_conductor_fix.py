@@ -191,15 +191,37 @@ class Fixed(FixCase):
         self.checks = {'result': 'passed'}
         self.assertEqual(self.handle(), FIXED)
 
-    def test_checks_that_fail_again_give_up(self):
-        ref = self.first()
+    def test_a_fix_that_the_state_refutes_is_a_used_attempt_with_no_question(self):
+        for event, problem in ((CI, 'checks'), (MERGE, 'no-merge')):
+            with self.subTest(event=event):
+                self.asks.clear()
+                for count in (1, 2):
+                    ref = self.first(event) if count == 1 else self.cycle(event)['refs'][-1]
+                    self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed it'})
+                    self.assertEqual(self.handle(event), WAIT)
+                    rec = self.decision(ref)
+                    self.assertEqual((rec['outcome'], rec['problem'], rec['driver_question']),
+                                     ('gave-up', problem, None))
+                self.assertEqual((len(self.decisions(event)), self.asks), (2, [event]))
+
+    def test_the_checks_of_a_fix_get_one_lookup_each_poll_time(self):
+        ref, seen = self.first(), []
+
+        def look_up(url, folder=None):
+            seen.append(url)
+            return {'result': 'pending'}
+
         self.model_ends(ref, {'outcome': 'fixed', 'summary': 'fixed the test'})
-        self.assertEqual(self.handle(), WAIT)
-        rec = self.decision(ref)
-        self.assertEqual((rec['outcome'], rec['problem']), ('gave-up', 'checks'))
-        self.choose(rec['driver_question'], RETRY)
-        self.assertEqual(self.handle(), WAIT)
-        self.assertEqual(len(self.cycle()['refs']), 2)
+        with mock.patch.object(ciwait, 'look_up', look_up), \
+                mock.patch.object(ciwait, 'POLL_S', 60):
+            for _ in range(5):
+                self.assertEqual(self.handle(), WAIT)
+            self.assertEqual(seen, [PR])
+            flow, did = decide.parse_ref(ref)
+            rec = decide.read_record(flow, did)
+            decide.save(dict(rec, checked=rec['checked'] - 60))
+            self.handle()
+        self.assertEqual(seen, [PR, PR])
 
     def test_a_merged_story_gives_fixed(self):
         ref = self.first(MERGE)

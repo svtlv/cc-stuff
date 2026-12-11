@@ -224,13 +224,11 @@ def begin(flow, sid, story, again, ready=True):
     runs = [story['run_session'], *(conductheal.old_runs(flow, sid) if again else ())]
     if not all([conductheal.stop_old(flow, sid, s) for s in dict.fromkeys((*olds, *runs))]):
         return None
-    if again and not conductheal.drop_run_journal(flow, sid, runs):
+    # the fix model and the open question are of the old work: none of them blocks the new one
+    if again and not (conductheal.drop_run_journal(flow, sid, runs) and conductend.release(
+            flow, sid, story, f'story {sid} is queued again: its old work is superseded')):
         return None
     superseded = story['superseded'] + [s for s in olds if s not in story['superseded']]
-    asked = (story['ask'] or {}).get('qid')
-    if asked:  # the question is about the old work: it never blocks the queue of the new one
-        questions.cancel(flow, f'story {sid} is queued again: its old work is superseded',
-                         qid=asked)
     story = conductrec.update_story(flow, sid, stage='worktree', plan_session=None,
                                     plan_file=None, run_session=None, ask=None, decision=None,
                                     limit_rule=None, superseded=superseded,

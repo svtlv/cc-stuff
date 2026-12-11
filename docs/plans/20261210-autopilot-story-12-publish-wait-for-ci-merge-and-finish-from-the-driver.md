@@ -236,5 +236,16 @@ Settled open question (recorded in the epic in the last task):
 - The side finding is no fault. The test now has two cases: an `active` flow and a flow that is `done` by hand. In both, `pending` is None and `owns` is False. In the `active` flow, `flow recover` gives the queued story to a chat worker (`new-worker`, stage `plan`), so the story is not lost. No backlog item.
 - For Story 14: it removes the chat workers. Then nothing takes such a story, so that story must start the conductor again for it or tell the user what to do.
 
+### Changes of the code review
+
+➕ Different from the text of the tasks above:
+- A `fixed` that the real state refutes (`checks`, `no-merge`) starts the next attempt with no question. Before, the first red fix asked `Stop the story, or try again?`, and its timer stopped the whole flow. Now the two attempts of Q22 run with no user present. A `gave-up` of the model still asks.
+- `Try the decision again` reads the real state first. Checks that pass now start no model.
+- A newer run, a requeue and `failed` stop the decision model of the old work and cancel its questions (`conductend.release`).
+- A merge conflict is work left for `flowdone.flow_finished` while the conductor did not end. Before, an early draft pull request of the epic stopped the fix cycle with no message.
+- A decision in the state `checking` looks up the checks once in `ciwait.POLL_S`, not in each pass.
+- A story whose publish did not end goes back to `ran` before the merge. A requeue removes the old `conflicts`.
+- `conductor.py` has a new help text and docstring only. No line of Story 13 is near them.
+
 ## Post-Completion
 - Push the branch and open the pull request into the epic branch. Merge only when every CI job passes, also macOS (Python 3.13).

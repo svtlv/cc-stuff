@@ -26,6 +26,9 @@ from . import ciwait, common, decidejob, design, flows, guard, plancheck, sessio
 PLAN_PASSES = ('ready', 'warnings')  # the verdicts of plancheck.check_plan that a runner takes
 # the reason classes of a state that can still change: check again, up to CHECK_WAIT_S
 NOT_FINAL = ('pending', 'lookup')
+# the reason classes of a `fixed` that the real state refutes: `decide` asks no driver question,
+# because the caller starts the next attempt or asks its own question (`conductfix`)
+REFUTED = ('checks', 'no-merge')
 
 
 def subject_path(rec):

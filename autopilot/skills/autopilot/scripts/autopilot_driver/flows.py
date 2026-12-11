@@ -385,7 +385,8 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
                         other['state'] = 'blocked'
                         blocked.append(dep)
         elif state == 'queued':
-            step.pop('manual_block', None)
+            for key in ('manual_block', 'conflicts', 'conflict_sha'):  # of the old work
+                step.pop(key, None)
             freed = free_dependents(steps, sid)
         return {'flow': flow, 'step': sid, 'state': state, 'from': old, 'blocked': blocked,
                 'unblocked': freed, 'ready': ready_steps(info)}

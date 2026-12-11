@@ -30,8 +30,8 @@ Rules:
   and a `done` story merges no more. The stage and the CI record change in one write.
 - The merge takes the published commit. A branch with another commit (`unpublished`: a fix that was
   pushed by hand) goes back to `ran`: a publish, and the checks of that commit.
-- A newer run of the story (the user resumed it, or started one) replaces the work: the story goes
-  back to the stage `run`, and its open question is cancelled.
+- A newer run of the story replaces the work: the story goes back to the stage `run`. It, a requeue
+  and an end with no merge stop the fix model and cancel the open question (`release`).
 - A refused publish or merge, a CI result that is no pass and no failure, and the end of a fix cycle
   get one driver question of the story with fixed text and ids only (`ask`). `Try again` resets
   the cause first and clears the question after it. Each other answer runs the stop path.
@@ -109,10 +109,7 @@ def ask_text(why, flow, sid, result=None):
 
 # the end rule --------------------------------------------------------------------------------
 
-def conflicted(step):
-    """True for a story of flow.json that a merge conflict blocked: its `merge-conflict` decision
-    can still merge it."""
-    return step.get('state') == 'blocked' and bool(step.get('conflicts'))
+conflicted = flowdone.conflicted  # its `merge-conflict` decision can still merge the story
 
 
 def ended(step):
@@ -147,8 +144,14 @@ def end_stage(flow, sid, story, step):
 
 
 def mark_ended(flow, sid, story, step):
+    """The stage `ended`, once. A story with no merge leaves no fix model and no question behind (a
+    stop that fails holds no end: the flow log has a note)."""
     if story['stage'] != 'ended':
-        conductrec.update_story(flow, sid, stage='ended')
+        why = f"story {sid} is {step['state']}"
+        drop_ask(flow, story, why)
+        if step['state'] != 'done':
+            conductfix.settled(flow, sid, story, why, stop=True)
+        conductrec.update_story(flow, sid, stage='ended', ask=None)
         note(flow, f"story {sid} is {step['state']}: the conductor ends its stages",
              'the state of the story in flow.json')
 
@@ -214,16 +217,23 @@ def visit(conductor, sid, step, story, rec, info):
     return stage(conductor, sid, step, story, info)
 
 
+def release(flow, sid, story, why):
+    """Story sid leaves its end stages with no merge: its fix model is stopped, and its open
+    questions are cancelled. False when the model could not be stopped."""
+    drop_ask(flow, story, why)
+    return conductfix.settled(flow, sid, story, why, stop=True)
+
+
 def follow_run(flow, sid, story):
     """True when a newer run of the story replaced the one of the record (`design merge` takes the
     newest run only): the story goes back to the stage `run` with it, with no question and with
-    new end-stage fields."""
+    new end-stage fields. A fix model that cannot be stopped holds it until the next pass."""
     newest = epicmerge.last_run(flow, sid)[0]
     if newest in (None, story['run_session']):
         return False
     why = f'the run {newest} replaced the work of story {sid}'
-    conductfix.settled(flow, sid, story, why)
-    drop_ask(flow, story, why)
+    if not release(flow, sid, story, why):
+        return True
     conductrec.update_story(flow, sid, stage='run', run_session=newest, ask=None,
                             **renewed(story))
     note(flow, f'the conductor follows the run {newest} of story {sid}',
@@ -324,17 +334,18 @@ def ci_stage(conductor, sid, step, story, info):
     # the failed result belongs to the old commit: a new CI record goes into the same write as the
     # stage, so a kill never leaves the stage `ci` with a fix that counts for later checks
     step = step_of(flow, sid)
-    return to_merge(flow, sid, step, story, 'its checks pass after the fix',
+    return to_merge(flow, sid, step, story, 'its checks pass now',
                     ci=conductci.new(step.get('pr') or url))
 
 
 def to_merge(flow, sid, step, story, why, **fields):
     """The stage `merge` after the checks (fields: more record fields of the same write). A branch
-    with a commit that no publish recorded goes back to `ran`: its checks must pass first."""
-    if unpublished(step):
+    with a commit that no publish recorded, or a publish that did not end (a kill before its
+    request), goes back to `ran`: its checks must pass first."""
+    if unpublished(step) or not published(flow, sid, step, story['run_session']):
         conductrec.update_story(flow, sid, stage='ran', **renewed(story))
         note(flow, f'story {sid} has a commit that is not published: the conductor publishes it',
-             'the merge takes the published commit, so its checks must run first')
+             'the merge takes the published commit and its request, so its checks must run first')
         return None
     conductrec.update_story(flow, sid, stage='merge', **fields)
     note(flow, f'story {sid} can merge', why)
@@ -395,14 +406,11 @@ def close(flow, sid, step, story):
     why = f'story {sid} is merged'
     if not conductfix.settled(flow, sid, story, why):
         return None  # the next pass looks again
-    drop_ask(flow, story, why)
     if not step.get('cleaned') or open_op(flow, 'merge', sid):
         out, problem = merge_story(flow, sid)
         kept = problem or '; '.join((out.get('cleanup') or {}).get('kept') or ())
         if kept:
             note(flow, f'the cleanup of story {sid} is not complete', kept)
-    if story['ask']:
-        conductrec.update_story(flow, sid, ask=None)
     mark_ended(flow, sid, story, step)
     return None
 
