@@ -4,7 +4,7 @@ import time
 
 from pathlib import Path
 
-from . import chataccount, common, switchreport
+from . import chataccount, common, decideroute, switchreport
 from .common import FLOW_ID_RE, die, emit, now, read_json, session_dir, state_root
 from .ini import router_log_path
 from .place import default_branch, run_work
@@ -21,6 +21,9 @@ from .routerlog import KEPT_LOG, SELECTION_LINE_RE as ROUTER_LOG_LINE_RE, line_f
 
 # the fields of a route decision (AP route-agent) in the report's subagent list
 ROUTE_KEYS = ('t', 'role', 'type', 'host', 'model', 'effort', 'source', 'reason')
+
+# what the report shows for a model or an effort that the host chose (a start with the host default)
+HOST_DEFAULT = 'host default'
 
 # the fields of a flow question in the report
 QUESTION_KEYS = ('qid', 'from', 'question', 'kind', 'decision', 'state', 'created_iso')
@@ -196,6 +199,15 @@ def flow_git(info, repo, metas, decisions):
     return dict(git, worktree_removed=True) if removed else git
 
 
+def decision_starts(flow):
+    """The routed starts of the decision models of the flow, in time order (`decideroute.start_rows`).
+    A `null` model or effort is the host default: agrouter chose none ("host default")."""
+    if not (flow and FLOW_ID_RE.fullmatch(flow)):
+        return []
+    return [{**row, 'model': row['model'] or HOST_DEFAULT, 'effort': row['effort'] or HOST_DEFAULT}
+            for row in decideroute.start_rows(flow)]
+
+
 def flow_parts(flow, info, sessions):
     """The v2 fields: design, steps, backlog items and relayed questions (empty for v1).
 
@@ -287,5 +299,5 @@ def cmd_report(args):
     linked = [{'session': d.name, 'step': m.get('step')} for d, m in zip(dirs, metas)]
     emit({'flow': flow, 'sessions': sessions, 'decisions': decisions, 'timeouts': timeouts,
           'without_user': without_user, 'switches': switches, 'subagents': subagents, 'git': git,
-          'waits': limit_waits(decisions),
+          'waits': limit_waits(decisions), 'decision_starts': decision_starts(flow),
           **flow_parts(flow, info, linked)})

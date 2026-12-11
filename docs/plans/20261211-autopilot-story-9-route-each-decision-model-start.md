@@ -91,10 +91,10 @@ There is no flow cache. A retry with the same job bytes and the same brief reuse
 **Files:**
 - Modify: `autopilot_driver/report.py`, `autopilot/skills/autopilot/references/report.md`, `tests/test_autopilot_report.py`
 
-- [ ] Add the key `decision_starts` to the report: the rows of `decideroute.start_rows` for the flow, in time order. Show model and effort as `host default` when they are `null`.
-- [ ] Update `report.md`: the new key, the three source values, and the text of `subagents` (no `cached`). Keep the user report links as they are.
-- [ ] Write tests: a flow with one routed start, one default start and one `rule` start lists three rows with model, effort and source; a flow with no decision gives an empty list; a lost state folder comes back from the mirror.
-- [ ] Run the tests of the report - must pass before task 5.
+- [x] Add the key `decision_starts` to the report: the rows of `decideroute.start_rows` for the flow, in time order. Show model and effort as `host default` when they are `null`. Done: `report.decision_starts(flow)` (a bad or missing flow id gives an empty list).
+- [x] Update `report.md`: the new key, the three source values, and the text of `subagents` (no `cached`). Keep the user report links as they are. Done: the Gather list and the Subagents section (the decision model rows join the same table as plain text, so the Layout fence and its test stay as they are). `driver.md` has the `report` row and the `report.py` layout row too.
+- [x] Write tests: a flow with one routed start, one default start and one `rule` start lists three rows with model, effort and source; a flow with no decision gives an empty list; a lost state folder comes back from the mirror. Done: `DecisionStarts` and `LostStateDecisionStarts` in `tests/test_autopilot_report.py` (6 tests, also the retry reuse, a null effort, a v1 flow, a session with no flow and a damaged record).
+- [x] Run the tests of the report - must pass before task 5. Done: `tests.test_autopilot_report` (30), `tests.test_autopilot_layout` and `tests.test_helper_script_layout` (87) pass.
 
 ### Task 5: Docs and the epic
 
