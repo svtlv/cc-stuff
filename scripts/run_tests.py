@@ -36,6 +36,7 @@ INTEGRATION = (
     # real Git repositories and a bare remote, real supervisors, decision sessions and commands
     'test_autopilot_conductor_end_git',
     'test_autopilot_conductor_kill',  # kills real conductors, then the watchdog pass restarts them
+    'test_autopilot_conductor_simple_proc',  # starts a real conductor and runner, waits for them
     'test_autopilot_decision_kill',  # starts real supervisors and kills them
     'test_autopilot_designmove',  # a real Git repository for each test
     'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh

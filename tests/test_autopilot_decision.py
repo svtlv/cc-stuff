@@ -759,6 +759,12 @@ class Start(DecisionCase):
         self.assertIn(f"decision {rec['ref']} (event merge-conflict, story 2)",
                       self.assert_gave_up(rec, 'no-cli')['question'])
 
+    def test_the_question_does_not_name_the_virtual_story(self):
+        self.programs.clear()
+        rec = self.begin('run-failed', {'story': simplestory.SIMPLE_ID, 'session': 's1'})
+        self.assertIn(f"decision {rec['ref']} (event run-failed). Stop",
+                      self.assert_gave_up(rec, 'no-cli')['question'])
+
     def test_the_flow_budget(self):
         old = decide.decisions_dir(self.flow) / 'd1'
         common.write_json(old / 'decision.json', {

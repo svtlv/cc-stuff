@@ -18,6 +18,8 @@ Note: the runner archives the plan to `completed/` at the end of a run. A run in
 takes a new plan out of the repository, but a committed plan stays there with no tick. So the
 archived copy of the run comes before the file of the repository.
 
+`name_of` and `ask_text` give the words of such a path: they name the flow, never "story simple".
+
 `has_work` is the rule of the conductor record (`conductrec`) for a flow that can have work:
 
     complex    active, and not finished (`flowdone.flow_finished`)
@@ -26,8 +28,9 @@ archived copy of the run comes before the file of the repository.
                watchdog still restarts the conductor, which closes the flow
 
 Layer: it imports only `common`, `flows`, `layout`, `timing` and `uncommitted`. `conductrec`,
-`conductor`, `flowcmd`, `decide`, `decidecheck`, `decidebrief`, `conductfail` and `conductheal`
-import it, so it imports none of them. It reads the conductor record as saved for the same reason.
+`conductor`, `flowcmd`, `decide`, `decidecheck`, `decidebrief`, `conductfail`, `conductheal`,
+`conductstory`, `conductsimple` and `simpleexplain` import it, so it imports none of them. It reads
+the conductor record as saved for the same reason.
 """
 from pathlib import Path
 
@@ -43,6 +46,23 @@ DRIVER_RUNS = {
               'flow',
     'complex': 'driver_steps = on: the driver runs the design stage and the stories of the complex '
                'flow'}
+# why: the driver question of a SIMPLE flow (`ask_text`); `conductstory.ASKS` has the same whys
+ASK_TEXTS = {
+    'plan-start': 'The conductor could not start the plan session of flow {flow}. Stop the flow, '
+                  'or try again?',
+    'plan': 'The plan session {session} of flow {flow} ended with no plan that the runner can '
+            'use. Stop the flow, or plan again?',
+    'plan-file': 'The runner cannot use the plan file that flow {flow} started with. Stop the '
+                 'flow, or plan again?',
+    'run-start': 'The conductor could not start the run of flow {flow}. Stop the flow, or try '
+                 'again?',
+    'run-failed': 'The run {session} of flow {flow} failed, and no decision start is left for it. '
+                  'Stop the flow, or try again?',
+    'run-budget': 'The run {session} of flow {flow} failed, and the flow has no decision start '
+                  'left. Resume it with AP resume {session}, or stop the flow?',
+    'run-stopped': 'The run {session} of flow {flow} was stopped. Resume it with AP resume '
+                   '{session}, or stop the flow?',
+}
 
 
 def is_simple(info):
@@ -71,6 +91,19 @@ def idle_reason(info):
     if info.get('state') in flows.QUIET_STATES:
         return f"the flow is {info['state']}"
     return None if timing.driver_steps() else 'driver_steps is off'
+
+
+# the words of the virtual story ----------------------------------------------------------------
+
+def name_of(sid):
+    """The story sid in a text for the user: `story 3`, or `the flow` for the virtual story."""
+    return 'the flow' if sid == SIMPLE_ID else f'story {sid}'
+
+
+def ask_text(why, flow, session=None):
+    """The fixed text of the driver question `why` of a SIMPLE flow: ids only, no repository
+    text."""
+    return ASK_TEXTS[why].format(flow=flow, session=session)
 
 
 # the virtual story in the place of a step ------------------------------------------------------
@@ -134,6 +167,14 @@ def saved_story(info):
     return story if isinstance(story, dict) else {}
 
 
+def given_plan(info, story=None):
+    """The plan file that the flow started with (`flow start --plan`), or None: there is none, or
+    `Plan again` replaced it (the `superseded` of the story record has its path then)."""
+    plan = info.get('plan')
+    story = saved_story(info) if story is None else story
+    return plan if plan and plan not in (story.get('superseded') or ()) else None
+
+
 def run_folder(info):
     """The worktree that the run of the flow made (`run` in flow.json), or None: a run in the
     repository makes none, and a cleanup removes it."""
@@ -145,12 +186,13 @@ def plan_path(info):
     """The plan file of a SIMPLE flow where it is now, or None (the order is at the top).
 
     The name is the `plan_file` of the story record, else the file that the flow started with
-    (`flow start --plan`). In each place the file can have the other date form, as a model can
+    (`given_plan`). In each place the file can have the other date form, as a model can
     rename it. A link out of the folder never counts. A given plan outside the repository stays
     where it is: no run moves it to a worktree.
     """
+    story = saved_story(info)
     name = layout.repo_relative(info.get('repo') or '.',
-                                saved_story(info).get('plan_file') or info.get('plan'))
+                                story.get('plan_file') or given_plan(info, story))
     if not name:
         return None
     rel, folders = Path(name), (run_folder(info), info.get('repo'))

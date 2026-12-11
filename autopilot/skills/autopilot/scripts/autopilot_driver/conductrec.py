@@ -20,7 +20,8 @@ asks no answered prompt again:
                         plan_session  the plan session of the story (`guard.newest` follows it)
                         plan_file     the plan file of the done plan session
                         run_session   the run session of the story (`guard.newest` follows it)
-                        superseded    the plan sessions that `Plan again` replaced
+                        superseded    the plan sessions that `Plan again` replaced; of a
+                                      simple flow also the path of its given plan file
                         ask           the open driver question of the story: {qid, why, session}
                         limit_rule    the run that the rule `skip-review` started again
                         decision      the ref of the open decision of the story

@@ -553,7 +553,8 @@ def settle(rec, outcome, problem=None):
 
 def question_text(rec):
     """The fixed text of the driver question: the ids only, never model or repository text."""
-    story = f", story {rec['story']}" if rec.get('story') else ''
+    sid = rec.get('story')  # the ref names the flow, so the virtual story needs no name
+    story = f', story {sid}' if sid and sid != simplestory.SIMPLE_ID else ''
     return (f"The decision model found no answer for decision {rec['ref']} "
             f"(event {rec['event']}{story}). Stop the story, or try the decision again?")
 

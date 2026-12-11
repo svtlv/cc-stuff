@@ -25,7 +25,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 from autopilot_driver import (  # noqa: E402
     common, conductlaunch, conductlease, conductor, conductprompt, conductrec, conductsimple,
     conductstory, decide, designsession, designstart, flowcmd, flows, flowtext, flowwatch, gate,
-    journal, questions, timing, waiting, wake)
+    journal, questions, sessions, timing, waiting, wake)
 import test_autopilot_conductor_prompt as prompt_tests  # noqa: E402  (no test runs twice)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_conductor_prompt import CHOICE, SID  # noqa: E402
@@ -985,21 +985,43 @@ class SimpleFlow(GateCase):
         self.assertEqual(len(self.passes), 1)
 
     def test_an_old_runner_runs_it_and_no_epic_gate_is_called(self):
-        """The runner gate is for an epic only. The other functions of `gate` stay real: a plan
-        and a run start call them."""
+        """The runner gate is for an epic only. The first pass starts the plan session with the
+        real `plancmd.start_plan` (only its supervisor is a fake). The other functions of `gate`
+        stay real: a plan and a run start call them."""
+        real = conductsimple.conduct
+
+        def one_pass(conductor_, rec, info):  # the next pass would wait for the planner
+            self.assertIsNone(real(conductor_, rec, info))
+            return conductor_.result('passed')
         runner = kill.executable(Path(self.tmp.name) / 'ralphex-old',
                                  "print('ralphex v1.7.0-windows.6')\n")
+        fakebin = common.make_dirs(Path(self.tmp.name) / 'fake-bin')
+        for name in ('claude', 'codex'):  # logged in, never the real ones
+            kill.executable(fakebin / name, kill.MODEL_CLI)
         gates = [name for name in vars(gate) if name.startswith('epic_')] + ['require_epic']
         self.assertGreaterEqual(len(gates), 3)
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(runner)}))
+            stack.enter_context(mock.patch.dict(os.environ, {
+                'AUTOPILOT_CLI': str(runner), 'AUTOPILOT_NO_ROUTER': '1',
+                'PATHEXT': os.environ.get('PATHEXT', '') + os.pathsep + '.PY',
+                'PATH': str(fakebin) + os.pathsep + os.environ['PATH']}))
             os.environ.pop('AUTOPILOT_DESIGN', None)  # the fence says that each runner is new
             self.assertTrue(gate.epic_items())  # the runner is too old for an epic
             for name in gates:
                 stack.enter_context(mock.patch.object(gate, name, refuse(f'gate.{name}')))
+            stack.enter_context(mock.patch.object(
+                sessions, 'launch_supervisor',
+                return_value=types.SimpleNamespace(pid=os.getpid(), method='popen')))
+            stack.enter_context(mock.patch.object(conductsimple, 'conduct', one_pass))
             stack.enter_context(self.key(True))
             out = conductor.conduct(self.flow)
-        self.assertEqual((out['flow'], out['conductor']), (self.flow, 'quiet'))
+        self.assertEqual((out['flow'], out['conductor']), (self.flow, 'passed'))
+        [session] = flows.flow_sessions(self.flow)
+        meta = common.read_json(self.state / 'sessions' / session['session'] / 'session.json')
+        self.assertEqual((meta['kind'], meta['target'], meta.get('step'), meta.get('mode')),
+                         ('plan', 'add caching', None, None))
+        self.assertEqual(conductrec.story(conductrec.read(self.flow), 'simple')['plan_session'],
+                         session['session'])
         self.assertEqual(conductrec.read(self.flow)['pid'], os.getpid())
         [note] = [e for e in common.read_jsonl(common.flow_dir(self.flow) / 'decisions.jsonl')
                   if e.get('text') == 'the conductor started (by user)']
