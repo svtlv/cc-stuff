@@ -27,7 +27,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 ## Existing plans
 
-[Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
+[Autopilot 2.0.0](../plans/completed/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
 
 Persistent ralphex session resume is a cross-repository dependency, not completed work of this repository. Keep the owner's feature step IDs.
 
