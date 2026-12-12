@@ -69,6 +69,14 @@ class Release(unittest.TestCase):
 
 NEW_HEADING = f"## What Is New in {manifest('claude')['version']}"
 BACKLOG_ADOPT = '20261212-autopilot-adopt-a-flow-from-2-1-0.md'
+# the five backlog items of the epic: Story 8 deletes the last one (full names, never a part)
+EPIC_BACKLOG_ITEMS = (
+    '20261206-autopilot-false-failed-update.md',
+    '20261206-autopilot-router-warning-reason.md',
+    '20261207-autopilot-held-prompt-timers.md',
+    '20261209-autopilot-missing-text-file-traceback.md',
+    '20261207-autopilot-use-ralphex-design-step.md',
+)
 
 
 def whats_new():
@@ -320,6 +328,28 @@ class BacklogAndConfig(unittest.TestCase):
         name = '20261211-autopilot-readme-describes-workers.md'
         self.assertFalse((ROOT / 'docs/backlog' / name).exists())
         self.assertNotIn(name, (ROOT / 'docs/backlog/README.md').read_text(encoding='utf-8'))
+
+    def test_the_five_items_of_the_epic_are_gone_with_their_lines(self):
+        """Full file names only: a name part would also match an open item such as
+        `20261209-autopilot-agent-error-line-false-update.md`."""
+        folder = ROOT / 'docs/backlog'
+        readme = (folder / 'README.md').read_text(encoding='utf-8')
+        for name in EPIC_BACKLOG_ITEMS:
+            with self.subTest(item=name):
+                self.assertFalse((folder / name).exists())
+                self.assertNotIn(name, readme)
+
+    def test_the_open_item_with_a_similar_name_stays(self):
+        name = '20261209-autopilot-agent-error-line-false-update.md'
+        self.assertTrue((ROOT / 'docs/backlog' / name).is_file())
+        self.assertNotIn(name, EPIC_BACKLOG_ITEMS)
+
+    def test_the_numbered_list_of_the_readme_counts_from_one_without_a_gap(self):
+        """Task 3 removed entry 4 and renumbered the entries below it."""
+        readme = (ROOT / 'docs/backlog/README.md').read_text(encoding='utf-8')
+        numbers = [int(n) for n in re.findall(r'^(\d+)\. \[', readme, re.MULTILINE)]
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        self.assertEqual(len(numbers), 6)
 
     def test_the_autopilot_template_has_only_the_timeouts_section(self):
         text = templates.autopilot_template()

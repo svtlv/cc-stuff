@@ -10,13 +10,11 @@ The linked records contain the requirements, status, and owner decisions. This o
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
 3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-4. [Use the ralphex design step to write an epic](20261207-autopilot-use-ralphex-design-step.md) (P2).
-   Needs ralphex.windows v1.7.0-windows.7 or newer. Keep the design check, the epic branch, and the parallel stories in autopilot.
-5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+4. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
    `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+5. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+6. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
    A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
