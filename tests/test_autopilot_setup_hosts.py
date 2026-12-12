@@ -261,7 +261,7 @@ class ReadmeSetup(unittest.TestCase):
 
     def test_only_new_work_waits(self):
         gate_text = self.section('### The Gate for New Work')
-        self.assertIn('existing flow, resume, runner restart, story worker, recovery ─► no gate',
+        self.assertIn('existing flow, resume, runner restart, conductor, recovery ─► no gate',
                       gate_text)
         self.assertIn('Waits, with no time limit', gate_text)
         self.assertIn('Offered; you can skip it', gate_text)
@@ -273,10 +273,11 @@ class ReadmeSetup(unittest.TestCase):
                 self.assertIn(f'below `{name}/{sub}` (default `~/{home}/{sub}`)', rule)
         self.assertIn('`bin` beside a `session.json`', rule)
 
-    def test_a_repository_with_no_router_gets_the_host_default_for_a_subagent(self):
-        row = next(line for line in README.read_text(encoding='utf-8').splitlines()
-                   if line.startswith('| Which model runs each subagent |'))
-        self.assertIn('"No router" gets the host default too, with no agrouter call', row)
+    def test_a_repository_with_no_router_gets_the_host_default_for_a_decision_model(self):
+        lines = README.read_text(encoding='utf-8').splitlines()
+        row = next(line for line in lines if line.startswith('| Which model runs a decision model |'))
+        self.assertIn('"No router" gets the host default with no call and no line', row)
+        self.assertFalse([line for line in lines if line.startswith('| Which model runs each subagent')])
 
 
 if __name__ == '__main__':

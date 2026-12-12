@@ -6,7 +6,7 @@ A public collection of plugins for developer workflows. See each plugin for its 
 
 | Plugin | Description | Version |
 |--------|-------------|---------|
-| [autopilot](./autopilot/) | Orchestrate worker subagents from a task to a pull request: triage one story or an epic, plan with you, run supervised implementations with automatic restarts and live status, run the stories of an epic in parallel worktrees and record backlog items; includes guided setup of the plan runner and model router | 2.1.0 |
+| [autopilot](./autopilot/) | Take a task from description to a pull request with a background driver that runs each step with no subagent: triage one story or an epic, plan with you, run supervised implementations with automatic restarts and live status, run the stories of an epic in parallel worktrees and record backlog items; includes guided setup of the plan runner and model router | 2.2.0 |
 | [code-explainer](./code-explainer/) | Explain code and plans with diagrams and tables, summarize files, folders, designs, text and chats in short linked bullets, or combine both in one report | 0.4.0 |
 | [partner-agents](./partner-agents/) | Run AI agents as equal partners in their own terminal tabs (Orca-aware), debating every decision with you, with an exclusive write baton | 1.5.0 |
 | [pr-review-toolkit](./pr-review-toolkit/) | Address supplied review feedback or fetch GitHub PR and Orca editor comments in Claude Code and Codex | 0.8.0 |
@@ -69,7 +69,7 @@ Takes a task from description to a pull request with the [ralphex](https://githu
 
 **Other hosts:** any agent that loads `SKILL.md` skills and runs shell commands; copy the five skill directories side by side (see the [plugin README](./autopilot/README.md#install))
 
-**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
+**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`; an epic needs v1.7.0-windows.7 or newer), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
 
 ---
 

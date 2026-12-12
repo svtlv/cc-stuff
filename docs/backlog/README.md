@@ -10,13 +10,11 @@ The linked records contain the requirements, status, and owner decisions. This o
    Feature step 2 is blocked by background partner mode. Keep the optional dependency and response-time limit.
 3. [Use TypeSafe Jev for flow decisions](20261201-autopilot-jev-flow-decisions.md) (P2).
    Feature step 4: start with the triage recommendation. A classifier failure must not block the flow.
-4. [Use the ralphex design step to write an epic](20261207-autopilot-use-ralphex-design-step.md) (P2).
-   Needs ralphex.windows v1.7.0-windows.7 or newer. Keep the design check, the epic branch, and the parallel stories in autopilot.
-5. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+4. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
    `wake.notify` sends nothing there, so a host without a push tool gives no push for a question.
-6. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+5. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
    The driver reads `AUTOPILOT_LOCK_STALE_S` and `AUTOPILOT_LOCK_STALE` for one value.
-7. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+6. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
    A rerun at once reports a false error; the next rerun reuses the request.
 
 ## Value decision open (`worth: later`)
@@ -29,7 +27,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 ## Existing plans
 
-[Autopilot 2.0.0](../plans/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
+[Autopilot 2.0.0](../plans/completed/20261201-autopilot-2-orchestrator.md) reached the default branch in [PR #2](https://github.com/svtlv/cc-stuff/pull/2). Its post-completion checks still require real SIMPLE and COMPLEX flows, Codex with and without subagents, host plugin validation, and cross-platform CI evidence. The checked implementation tasks do not prove those manual checks.
 
 Persistent ralphex session resume is a cross-repository dependency, not completed work of this repository. Keep the owner's feature step IDs.
 
@@ -95,8 +93,6 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A `done` conductor record never starts again, so a failed story queued later has no conductor.
 - [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
   The conductor starts an epic only from a task, so `autopilot-design --convert` ends with a ready file and no flow.
-- [Rewrite the body of the autopilot README for the driver](20261211-autopilot-readme-describes-workers.md) (P2).
-  Story 8 adds only the release text, and the README still describes the worker subagents of 2.1.0.
 
 ## Later (`worth: later`)
 
