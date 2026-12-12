@@ -97,6 +97,31 @@ def command_known(parser, words):
     return True
 
 
+BACKLOG_WORKER_CODE = '20261211-autopilot-remove-the-worker-path-code.md'
+# the rows of the legacy commands: the code still has them, and the backlog item removes them
+LEGACY_ROWS = ('| `flow claim`, `flow release` |', '| `flow handoff` |')
+# the one action that the old path of a flow with no conductor record still gives
+RECOVER_ROW = '| `flow recover` |'
+WORKER_RE = re.compile(r'(?i)\bworker\b')
+OLD_PHRASES = ('WORKER NEEDED', 'AP route-agent', 'design worker', 'story worker', 'final worker',
+               'SIMPLE worker', 'next --worker', 'lost worker', 'A worker waits')
+
+
+def readme_parts():
+    """The README as three lists of lines: the 2.2.0 part, the 2.1.0 part and the rest.
+
+    A part runs from its `## ` heading to the next `## ` heading, so the `###` notes stay in it.
+    """
+    parts = {'new': [], 'old': [], 'rest': []}
+    where = 'rest'
+    for line in (PLUGIN / 'README.md').read_text(encoding='utf-8').splitlines():
+        if line.startswith('## '):
+            where = ('new' if line == NEW_HEADING else
+                     'old' if line == '## What Is New in 2.1.0' else 'rest')
+        parts[where].append(line)
+    return parts
+
+
 class WhatIsNew(unittest.TestCase):
     def test_part_comes_after_skills_and_names_commands(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
@@ -174,6 +199,73 @@ class WhatIsNew(unittest.TestCase):
         self.assertTrue((ROOT / 'docs/backlog' / BACKLOG_ADOPT).is_file())
 
 
+class BodyDescribesTheDriver(unittest.TestCase):
+    """The README body has no flow path of a worker subagent (the 2.1.0 part is history)."""
+
+    def test_the_three_parts_hold_the_whole_readme(self):
+        parts = readme_parts()
+        total = len((PLUGIN / 'README.md').read_text(encoding='utf-8').splitlines())
+        self.assertEqual(sum(len(v) for v in parts.values()), total)
+        self.assertTrue(parts['new'] and parts['old'] and parts['rest'])
+        self.assertIn('### Upgrade Notes', parts['new'])
+
+    def test_the_rest_names_no_worker_but_the_legacy_commands(self):
+        for number, line in enumerate(readme_parts()['rest'], 1):
+            if line.startswith(LEGACY_ROWS):
+                continue
+            if line.startswith(RECOVER_ROW):
+                line = line.replace('`new-worker`', '')
+            with self.subTest(line=number, text=line[:60]):
+                self.assertIsNone(WORKER_RE.search(line), line)
+
+    def test_the_rest_has_none_of_the_phrases_of_the_worker_path(self):
+        rest = '\n'.join(readme_parts()['rest'])
+        for phrase in OLD_PHRASES:
+            with self.subTest(phrase=phrase):
+                self.assertNotIn(phrase.lower(), rest.lower())
+
+    def test_each_legacy_row_is_marked_and_names_the_backlog_item(self):
+        rest = readme_parts()['rest']
+        for prefix in LEGACY_ROWS:
+            row = next(line for line in rest if line.startswith(prefix))
+            with self.subTest(row=prefix):
+                self.assertIn('Legacy:', row)
+                self.assertIn('No flow needs', row)
+                self.assertIn(BACKLOG_WORKER_CODE, row)
+        self.assertTrue((ROOT / 'docs/backlog' / BACKLOG_WORKER_CODE).is_file())
+
+    def test_the_recover_row_keeps_the_action_only_for_a_flow_with_no_conductor(self):
+        row = next(line for line in readme_parts()['rest'] if line.startswith(RECOVER_ROW))
+        self.assertEqual(row.count('`new-worker`'), 1)
+        self.assertIn('`new-worker` only for a flow with no conductor record', row)
+
+    def test_the_driver_commands_name_the_conductor_and_the_new_command_groups(self):
+        rows = [line for line in readme_parts()['rest'] if line.startswith('| `')]
+        for first in ('| `flow conduct` |', '| `change add`, `change list`, `change show` |',
+                      '| `decide start`, `decide wait`, `decide show` |'):
+            with self.subTest(row=first):
+                self.assertTrue([line for line in rows if line.startswith(first)])
+        decide = next(line for line in rows if line.startswith('| `decide start`'))
+        self.assertIn('Debug commands', decide)
+
+    def test_the_intro_shows_the_conductor_and_not_a_worker(self):
+        intro = '\n'.join(readme_parts()['rest'][:30])
+        for word in ('conductor', 'AP flow conduct', 'AP flow next', 'AP change add',
+                     'queue questions'):
+            with self.subTest(word=word):
+                self.assertIn(word, intro)
+
+    def test_the_requirements_row_names_the_runner_version_of_an_epic(self):
+        row = next(line for line in readme_parts()['rest']
+                   if line.startswith('| `ralphex.windows` or `ralphex` ('))
+        self.assertNotIn('windows.6+ recommended', row)
+        self.assertIn('an epic needs v1.7.0-windows.7 or newer', row)
+
+    def test_the_gate_diagram_names_the_conductor(self):
+        rest = '\n'.join(readme_parts()['rest'])
+        self.assertIn('existing flow, resume, runner restart, conductor, recovery ─► no gate', rest)
+
+
 REGISTRIES = {
     'claude': ROOT / '.claude-plugin/marketplace.json',
     'codex': ROOT / '.agents/plugins/marketplace.json',
@@ -213,6 +305,21 @@ class BacklogAndConfig(unittest.TestCase):
         for name in items:
             with self.subTest(item=name):
                 self.assertIn(f']({name})', readme)
+
+    def test_the_readme_links_only_files_that_exist(self):
+        folder = ROOT / 'docs/backlog'
+        readme = (folder / 'README.md').read_text(encoding='utf-8')
+        names = re.findall(r'\]\((\d{8}-[^)\s]+\.md)\)', readme)
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(item=name):
+                self.assertTrue((folder / name).is_file())
+
+    def test_the_item_of_the_readme_rewrite_is_gone_with_its_line(self):
+        """Task 2 of the plan of Story 8 did the work of this item."""
+        name = '20261211-autopilot-readme-describes-workers.md'
+        self.assertFalse((ROOT / 'docs/backlog' / name).exists())
+        self.assertNotIn(name, (ROOT / 'docs/backlog/README.md').read_text(encoding='utf-8'))
 
     def test_the_autopilot_template_has_only_the_timeouts_section(self):
         text = templates.autopilot_template()

@@ -631,7 +631,7 @@ class RecoveryDocs(unittest.TestCase):
         self.assertIn('a run or a plan session', next(r for r in rows
                                                       if r.startswith('| `resume` |')))
         self.assertIn('`AP flow recover`', next(r for r in rows
-                                                if r.startswith('| A worker is lost |')))
+                                                if r.startswith('| A session is lost |')))
         body = self.section(ROOT / 'autopilot/README.md', '### After a Kill')
         self.assertIn('AP flow recover --flow <flow>', body)
         self.assertIn('AP resume <session>', body)
