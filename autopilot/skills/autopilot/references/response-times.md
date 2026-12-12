@@ -153,8 +153,8 @@ expires before the user saw it.
 - A head that is not shown never expires while a chat watches the flow.
   When no chat watches (no live `flow next`, and no watch ended in the last
   3 min), the conductor starts the timer of the head at its next pass and
-  sends one driver notification. A head with no recommendation still waits
-  for the user. A shown head that
+  sends one driver notification. A head with no recommendation gets the
+  notification too, but no deadline: it waits for the user. A shown head that
   comes back to a new chat (`REPLAY`) keeps its deadline. A shown head with
   no reply comes back once as `REPOST` ("Reminders" below).
 - `question extend <qid> --by 30m` gives more time; `--never` turns the

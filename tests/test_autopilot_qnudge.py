@@ -351,7 +351,7 @@ class Silence(NudgeBase):
 class Unwatched(Clocked):
     """Story 14: a flow that no chat watches goes on. On each pass the conductor runs
     `qnudge.unwatched`: a head with a recommendation takes it at its time, a head with no
-    recommendation waits for the user."""
+    recommendation gets one notice and waits for the user."""
 
     def watcher(self, **lease):
         """The flow watcher lease of `flow next` (flows/<flow>/watcher.json)."""
@@ -371,13 +371,17 @@ class Unwatched(Clocked):
         self.clock += 599
         self.assertEqual(self.stored(first)['state'], 'open')
         self.clock += 2
-        self.assertIsNone(qnudge.unwatched(self.flow))  # the sweep takes the recommendation
+        # the sweep takes the recommendation; the next head, with no recommendation, gets the
+        # driver mark and its notice in the same pass, but no deadline
+        self.assertEqual(qnudge.unwatched(self.flow), free)
         got = self.stored(first)
         self.assertEqual((got['state'], got['answer']['by'], got['answer']['summary']),
                          ('answered', 'auto', 'Files'))
+        got = self.stored(free)
+        self.assertEqual((got['shown_by'], got['deadline']), ('driver', None))
         self.clock += 30 * 24 * 3600
-        self.assertIsNone(qnudge.unwatched(self.flow))
-        self.assertEqual((self.stored(free)['state'], self.stored(free)['shown']), ('open', None))
+        self.assertIsNone(qnudge.unwatched(self.flow))  # it waits for the user: no second notice
+        self.assertEqual(self.stored(free)['state'], 'open')
         questions.answer(free, text='nothing', by='user')
         self.assertEqual(self.stored(free)['state'], 'answered')
 
@@ -415,6 +419,13 @@ class Unwatched(Clocked):
             questions.answer(qid, choice=1, by='user')
             self.assertEqual(qnudge.unwatched(self.flow), second)  # AUTOPILOT_WAKE=off
             self.assertEqual(len(notices), 1)
+            free = self.add('What else?', options=None, recommend=None, decision='question')
+            questions.answer(second, choice=1, by='user')
+            with unittest.mock.patch.object(qnudge, 'wake_mode', lambda: 'type'):
+                self.assertEqual(qnudge.unwatched(self.flow), free)  # no recommendation: one notice
+                self.assertIsNone(qnudge.unwatched(self.flow))
+            self.assertEqual(len(notices), 2)
+            self.assertTrue(notices[1][1].startswith('What else?'), notices)
 
     def test_a_driver_timer_is_no_show_to_the_user(self):
         qid = self.add(decision='triage')

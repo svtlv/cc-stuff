@@ -83,9 +83,10 @@ def unwatched(flow):
     watch that ended less than the watch gap ago, nobody does. Then this call runs the sweep (a
     shown head past its deadline takes its recommendation) and starts the timer of the head that
     is not shown (`shown_by: driver`) and sends one driver notification of it, so the user knows.
-    A head with no recommendation never expires: it waits for the user. A chat that comes later
-    shows the same head with the time that is left. Returns the qid whose timer started now, else
-    None. A busy queue lock: the next pass tries again.
+    A head with no recommendation gets the mark and the notification too, but no deadline: it
+    waits for the user. A chat that comes later shows the same head with the time that is left.
+    Returns the qid whose timer started now, else None. A busy queue lock: the next pass tries
+    again.
     """
     watcher = watcher_state(flow)
     if watcher['watched'] or watcher['between_watches']:
@@ -94,7 +95,7 @@ def unwatched(flow):
         with queue_lock(flow, wait=0):
             listed = questions.sweep(flow)
             head = questions.head_of(listed)
-            if head is None or head.get('shown') or qshow.never_expires(head):
+            if head is None or head.get('shown'):
                 return None
             head['shown_by'] = 'driver'
             questions.show(head)
