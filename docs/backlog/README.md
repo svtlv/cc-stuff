@@ -93,6 +93,7 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A `done` conductor record never starts again, so a failed story queued later has no conductor.
 - [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
   The conductor starts an epic only from a task, so `autopilot-design --convert` ends with a ready file and no flow.
+- [Show the flow in a live terminal view (AP flow top)](20261210-autopilot-flow-top-terminal-view.md) (P2).
 
 ## Later (`worth: later`)
 
