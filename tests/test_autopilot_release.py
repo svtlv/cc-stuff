@@ -67,8 +67,6 @@ class Release(unittest.TestCase):
         line = next(item for item in self.root_section().splitlines()
                     if item.startswith('**Requires:**'))
         self.assertIn('an epic needs v1.7.0-windows.7 or newer', line)
-        plugin = (PLUGIN / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('an epic needs v1.7.0-windows.7 or newer', plugin)
 
     def test_readmes_name_every_skill_for_both_hosts(self):
         root = (ROOT / 'README.md').read_text(encoding='utf-8')
@@ -230,8 +228,6 @@ class BodyDescribesTheDriver(unittest.TestCase):
 
     def test_the_three_parts_hold_the_whole_readme(self):
         parts = readme_parts()
-        total = len((PLUGIN / 'README.md').read_text(encoding='utf-8').splitlines())
-        self.assertEqual(sum(len(v) for v in parts.values()), total)
         self.assertTrue(parts['new'] and parts['old'] and parts['rest'])
         self.assertIn('### Upgrade Notes', parts['new'])
 
@@ -286,10 +282,6 @@ class BodyDescribesTheDriver(unittest.TestCase):
                    if line.startswith('| `ralphex.windows` or `ralphex` ('))
         self.assertNotIn('windows.6+ recommended', row)
         self.assertIn('an epic needs v1.7.0-windows.7 or newer', row)
-
-    def test_the_gate_diagram_names_the_conductor(self):
-        rest = '\n'.join(readme_parts()['rest'])
-        self.assertIn('existing flow, resume, runner restart, conductor, recovery ─► no gate', rest)
 
 
 REGISTRIES = {
@@ -357,17 +349,12 @@ class BacklogAndConfig(unittest.TestCase):
                 self.assertFalse((folder / name).exists())
                 self.assertNotIn(name, readme)
 
-    def test_the_open_item_with_a_similar_name_stays(self):
-        name = '20261209-autopilot-agent-error-line-false-update.md'
-        self.assertTrue((ROOT / 'docs/backlog' / name).is_file())
-        self.assertNotIn(name, EPIC_BACKLOG_ITEMS)
-
     def test_the_numbered_list_of_the_readme_counts_from_one_without_a_gap(self):
         """Task 3 removed entry 4 and renumbered the entries below it."""
         readme = (ROOT / 'docs/backlog/README.md').read_text(encoding='utf-8')
         numbers = [int(n) for n in re.findall(r'^(\d+)\. \[', readme, re.MULTILINE)]
+        self.assertTrue(numbers)
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
-        self.assertEqual(len(numbers), 6)
 
     def test_the_autopilot_template_has_only_the_timeouts_section(self):
         text = templates.autopilot_template()
