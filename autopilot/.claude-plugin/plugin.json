@@ -1,6 +1,6 @@
 {
   "name": "autopilot",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Take a task from idea to a pull request autonomously: the chat starts a flow and a background driver runs each step with no subagent, triages one story or an epic, plans with the user, runs supervised implementations with automatic restarts and live status, runs the stories of an epic in parallel worktrees, records backlog items, plus guided setup of the plan runner and model router.",
   "author": {
     "name": "svtlv",

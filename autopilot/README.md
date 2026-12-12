@@ -51,6 +51,51 @@ The plan and run skills also work as workers of the orchestrator: then
 they send their critical questions to the flow's question queue and post
 nothing to you.
 
+## What Is New in 2.2.0
+
+Version 2.2.0 moves the work of a flow from subagents to the driver. The
+chat starts a flow, watches it and talks to you. A background process of
+the driver does each step. `AP` is the driver; see
+[Driver Commands](#driver-commands).
+
+| Change | What it does | Details |
+|---|---|---|
+| Driver runs the steps | The conductor (`AP flow conduct`) runs each step of an epic and of a SIMPLE flow: the design, each plan, each run, the publish, the CI wait, the merge and the final pull request. The key `driver_steps` is on by default. | [The Conductor and Its Chat](#the-conductor-and-its-chat), [Driver Commands](#driver-commands) |
+| Decision model | At an event that needs a decision, the driver starts a short model session (`claude -p` or `codex exec`). `AP decide start`, `AP decide wait` and `AP decide show` are debug commands. | [Driver Commands](#driver-commands) |
+| Change requests | You can add a change request to a flow at any time. `AP change add` records it. `AP change list` and `AP change show` show it. The conductor applies it to the draft, the plan or the run that it targets. | [Driver Commands](#driver-commands) |
+| Ralphex design step | The plan runner writes the epic (`ralphex --design`) and reviews it (`--design-review`). `AP design create` and `AP design review` start these sessions. | [Skills](#skills), [Driver Commands](#driver-commands) |
+| Epic gate | An epic needs `ralphex.windows` v1.7.0-windows.7 or newer. With an older runner, `AP setup-check` shows the item `epic_runner` and the flow refuses an epic. SIMPLE flows are not affected. | [The Gate for New Work](#the-gate-for-new-work), [Requirements](#requirements) |
+| Design model | The new key `design_model` of `.ralphex/config` pins the model of the design sessions. Setup offers it. | [Setup](#setup) |
+| Routing of a decision model | agrouter routes each start of a decision model. When the route fails, the model starts with the host default. The chat gets one `⚠` line with a fixed reason. | [How It Works](#how-it-works) |
+| No story worker agent | The agent `autopilot:story-worker` is removed. No flow starts a subagent, and the line `WORKER NEEDED` is gone. A lost session or a dead conductor is a case for `flow recover` and the watchdog. | [The Conductor and Its Chat](#the-conductor-and-its-chat), [The Watchdog](#the-watchdog) |
+| Four fixes | A wrapped line of agent text no longer gives a false `⚠ failed` update. The reason of an agrouter warning stays in the update line. `AP extend` on a held prompt moves the timer of its queue question, and `AP next` does not call a held prompt `still needs input`. A missing `--text-file` gives an error line, not a traceback. | [How Questions Are Shown](#how-questions-are-shown) |
+
+**Note:** each row names one change and the part of this file that
+explains it. The 2.1.0 changes stay valid; they are in the next part.
+
+Invocation names for both hosts:
+
+| Host | Skills |
+|---|---|
+| Claude Code | `/autopilot:autopilot`, `/autopilot:autopilot-design`, `/autopilot:autopilot-setup` |
+| Codex | `$autopilot`, `$autopilot-design`, `$autopilot-setup` |
+
+The commands to install and to update are in [Install](#install). The
+other skills are in [Skills](#skills).
+
+### Upgrade Notes
+
+1. The chat contract changed. The chat starts a flow, watches
+   `AP flow next`, shows the queue questions and takes the change
+   requests. It starts no subagent.
+2. End each active flow before the upgrade. A flow that 2.1.0 started has
+   no `conductor.json`, so no conductor continues it and no chat restarts it.
+   The backlog item `20261212-autopilot-adopt-a-flow-from-2-1-0.md` asks
+   for a path that adopts such a flow.
+3. An epic needs `ralphex.windows` v1.7.0-windows.7 or newer. Run
+   `/autopilot:autopilot-setup` (Codex: `$autopilot-setup`) to upgrade the
+   runner. Setup also offers the new key `design_model`.
+
 ## What Is New in 2.1.0
 
 Version 2.1.0 makes a long run safe against a usage limit, a kill, a
@@ -68,13 +113,13 @@ sleep and a change of account. It adds no config key. The config stays
 | Visible questions | Each timed question is plain text, with a push notice. `AP question shown` prints it. No dialog blocks the chat. | [How Questions Are Shown](#how-questions-are-shown) |
 | Clear setup | `AP setup-check` checks the setup by use. `AP notifications` sets up the ralphex notices. `AP config-changes` asks about each changed setting one time. | [Setup](#setup), [The Gate for New Work](#the-gate-for-new-work) |
 | Network wait | After a sleep, a run, a CI wait and the chat wait for the network and go on by themselves. | [Sleep and Network Loss](#sleep-and-network-loss) |
-| Safety deadline | A runner prompt that no worker puts into the queue gets a deadline of 3 times the `runtime` time. | [The Orchestrator and Its Workers](#the-orchestrator-and-its-workers) |
+| Safety deadline | A runner prompt that no worker puts into the queue gets a deadline of 3 times the `runtime` time. | [The Conductor and Its Chat](#the-conductor-and-its-chat) |
 
 **Note:** each row names one change and the part of this file that
 explains it. All commands are in [Driver Commands](#driver-commands).
 To update from version 2.0.0, see [Install](#install).
 
-## The Orchestrator and Its Workers
+## The Conductor and Its Chat
 
 ```
  you ◄──► orchestrator (main chat) ◄── AP flow next ◄── driver state: <state>/flows/<flow>/

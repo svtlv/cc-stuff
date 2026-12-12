@@ -46,6 +46,12 @@ class Release(unittest.TestCase):
                    if line.startswith('| [autopilot](./autopilot/)'))
         self.assertTrue(row.rstrip().endswith(f"| {manifest('claude')['version']} |"), row)
 
+    def test_root_readme_row_names_no_worker(self):
+        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+        row = next(line for line in text.splitlines()
+                   if line.startswith('| [autopilot](./autopilot/)'))
+        self.assertIsNone(re.search(r'(?i)\bworkers?\b', row), row)
+
     def test_readmes_name_every_skill_for_both_hosts(self):
         root = (ROOT / 'README.md').read_text(encoding='utf-8')
         plugin = (PLUGIN / 'README.md').read_text(encoding='utf-8')
@@ -62,14 +68,21 @@ class Release(unittest.TestCase):
 
 
 NEW_HEADING = f"## What Is New in {manifest('claude')['version']}"
+BACKLOG_ADOPT = '20261212-autopilot-adopt-a-flow-from-2-1-0.md'
 
 
 def whats_new():
-    """The text of the "What Is New in 2.1.0" part of the plugin README."""
+    """The "What Is New in <version>" part of the plugin README (the manifest version)."""
     text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
     start = text.index(NEW_HEADING)
     end = text.find('\n## ', start + 1)
     return text[start:end if end != -1 else len(text)]
+
+
+def readme_anchors(text):
+    """The anchors of the headings of a README, as the Git hosts make them."""
+    return {re.sub(r'[^a-z0-9 -]', '', h.lower()).replace(' ', '-')
+            for h in re.findall(r'^#{1,6} (.+)$', text, re.M)}
 
 
 def command_known(parser, words):
@@ -99,14 +112,66 @@ class WhatIsNew(unittest.TestCase):
 
     def test_every_relative_link_resolves(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
-        anchors = {re.sub(r'[^a-z0-9 -]', '', h.lower()).replace(' ', '-')
-                   for h in re.findall(r'^#{2,6} (.+)$', text, re.M)}
+        anchors = readme_anchors(text)
         for target in re.findall(r'\]\(([^)\s]+)\)', whats_new()):
             with self.subTest(link=target):
                 if target.startswith('#'):
                     self.assertIn(target[1:], anchors)
                 elif not target.startswith('http'):
                     self.assertTrue((PLUGIN / target.split('#')[0]).exists())
+
+    def test_every_anchor_link_of_the_whole_readme_has_a_heading(self):
+        """The older parts stay as history, but their links must follow a renamed heading."""
+        text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
+        anchors = readme_anchors(text)
+        links = re.findall(r'\]\(#([^)\s]+)\)', text)
+        self.assertTrue(links)
+        for anchor in sorted(set(links)):
+            with self.subTest(anchor=anchor):
+                self.assertIn(anchor, anchors)
+
+    def test_the_part_of_the_older_version_stays_below_it(self):
+        text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
+        self.assertEqual(text.count('## What Is New in 2.1.0\n'), 1)
+        self.assertLess(text.index(NEW_HEADING), text.index('## What Is New in 2.1.0\n'))
+
+    def test_part_names_each_change_of_the_release(self):
+        part = whats_new()
+        for word in ('design_model', 'epic_runner', 'AP change add', 'AP decide start',
+                     'AP flow conduct', 'driver_steps', 'ralphex --design',
+                     'v1.7.0-windows.7', 'story worker'):
+            with self.subTest(word=word):
+                self.assertIn(word, part)
+
+    def test_part_has_the_upgrade_notes_for_the_flows_of_the_old_version(self):
+        part = whats_new()
+        self.assertIn('\n### Upgrade Notes\n', part)
+        notes = part[part.index('### Upgrade Notes'):]
+        self.assertIn(BACKLOG_ADOPT, notes)
+        self.assertIn('v1.7.0-windows.7', notes)
+        self.assertIn('design_model', notes)
+
+    def test_part_names_the_invocation_of_both_hosts_and_links_the_install_part(self):
+        part = whats_new()
+        for skill in ('autopilot', 'autopilot-design', 'autopilot-setup'):
+            with self.subTest(skill=skill):
+                self.assertIn(f'`/autopilot:{skill}`', part)
+                self.assertIn(f'`${skill}`', part)
+        self.assertIn('(#install)', part)
+        self.assertIn('(#skills)', part)
+
+    def test_part_does_not_repeat_the_install_commands(self):
+        part = whats_new()
+        for command in ('plugin install', 'plugin update', 'marketplace add', 'plugin add'):
+            with self.subTest(command=command):
+                self.assertNotIn(command, part)
+
+    def test_the_removed_agent_has_only_its_two_names_in_the_part(self):
+        part = re.sub(r'story worker agent|autopilot:story-worker|WORKER NEEDED', '', whats_new())
+        self.assertIsNone(re.search(r'(?i)\bworker\b', part))
+
+    def test_the_backlog_item_of_the_upgrade_notes_exists(self):
+        self.assertTrue((ROOT / 'docs/backlog' / BACKLOG_ADOPT).is_file())
 
 
 REGISTRIES = {
