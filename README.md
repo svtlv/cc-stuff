@@ -69,7 +69,7 @@ Takes a task from description to a pull request with the [ralphex](https://githu
 
 **Other hosts:** any agent that loads `SKILL.md` skills and runs shell commands; copy the five skill directories side by side (see the [plugin README](./autopilot/README.md#install))
 
-**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
+**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`; an epic needs v1.7.0-windows.7 or newer), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
 
 ---
 

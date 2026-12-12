@@ -52,6 +52,24 @@ class Release(unittest.TestCase):
                    if line.startswith('| [autopilot](./autopilot/)'))
         self.assertIsNone(re.search(r'(?i)\bworkers?\b', row), row)
 
+    @staticmethod
+    def root_section():
+        """The section "autopilot" of the root README, up to the next plugin section."""
+        text = (ROOT / 'README.md').read_text(encoding='utf-8')
+        start = text.index('### [autopilot](./autopilot/)')
+        end = text.find('\n### ', start + 1)
+        return text[start:] if end < 0 else text[start:end]
+
+    def test_root_readme_section_names_no_worker(self):
+        self.assertIsNone(re.search(r'(?i)\bworkers?\b', self.root_section()))
+
+    def test_root_readme_requires_line_names_the_runner_version_of_an_epic(self):
+        line = next(item for item in self.root_section().splitlines()
+                    if item.startswith('**Requires:**'))
+        self.assertIn('an epic needs v1.7.0-windows.7 or newer', line)
+        plugin = (PLUGIN / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('an epic needs v1.7.0-windows.7 or newer', plugin)
+
     def test_readmes_name_every_skill_for_both_hosts(self):
         root = (ROOT / 'README.md').read_text(encoding='utf-8')
         plugin = (PLUGIN / 'README.md').read_text(encoding='utf-8')

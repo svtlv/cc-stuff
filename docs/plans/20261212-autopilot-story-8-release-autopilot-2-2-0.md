@@ -108,9 +108,9 @@ Follow the four acceptance criteria of the backlog item. Use `orchestrator.md`, 
 
 ### Task 5: Update documentation
 
-- [ ] check `AGENTS.md` and `CLAUDE.md`: no internal pattern changed, so make no edit (the Reports rule, the Worker guard rule and the layout rules are not touched by this story)
-- [ ] check that the root `README.md` text for autopilot (the section "autopilot" and the "Requires" line) matches the README of the plugin; fix a small mismatch now. The table row and line 58 are Task 1 work: here only confirm that no worker word is left and that the runner version text matches v1.7.0-windows.7 for an epic
-- [ ] do not move this plan to `docs/plans/completed/` by hand; the plan runner does it
+- [x] check `AGENTS.md` and `CLAUDE.md`: no internal pattern changed, so make no edit (the Reports rule, the Worker guard rule and the layout rules are not touched by this story) (done: no edit; no internal pattern changed)
+- [x] check that the root `README.md` text for autopilot (the section "autopilot" and the "Requires" line) matches the README of the plugin; fix a small mismatch now. The table row and line 58 are Task 1 work: here only confirm that no worker word is left and that the runner version text matches v1.7.0-windows.7 for an epic (done: the root section has no worker word; the "Requires" line had no runner version for an epic, so it now says "an epic needs v1.7.0-windows.7 or newer"; two tests in `tests/test_autopilot_release.py` check both)
+- [x] do not move this plan to `docs/plans/completed/` by hand; the plan runner does it (done: the plan stays in `docs/plans/`)
 
 ## Post-Completion
 - The epic table row of Story 8 and the move of the finished epic to `docs/designs/completed/` belong to the conductor of the flow (`design merge`, `design publish`). Do not edit them in this plan.
