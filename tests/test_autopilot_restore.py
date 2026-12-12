@@ -133,7 +133,8 @@ class RestoredState(RestoreCase):
              'steps': [{'section': 'task iteration 1'}], 'limit': limit(), 'router_warned': True,
              'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None},
              'network': {'tool': 'claude', 'since': CLOCK - 60, 'slept': 0, 'pauses': 1,
-                         'done': None, 'started': None}}
+                         'done': None, 'started': None},
+             'epic_file': 'docs/designs/20261210-cache.md'}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):
@@ -361,6 +362,19 @@ class RestoredLimit(RestoreCase):
             sup.run()
         attempt.assert_not_called()
         self.assertEqual(sup.state['status'], 'stopped')
+
+    @both_ways
+    def test_a_stop_in_the_inbox_starts_no_runner_and_keeps_an_answer(self, start):
+        sup = start(self.lost())  # no wait: the first attempt would start the runner
+        common.write_json(sup.sdir / 'inbox' / '1.json', {'stop': True})
+        common.write_json(sup.sdir / 'inbox' / '2.json', {'send': 'y', 'prompt_id': 'p'})
+        with mock.patch.object(sup, 'attempt') as attempt:
+            sup.run()
+        attempt.assert_not_called()
+        self.assertEqual(sup.state['status'], 'stopped')
+        # the answer stays, and the stop too: a second late supervisor finds it as well
+        self.assertEqual(sorted(p.name for p in (sup.sdir / 'inbox').iterdir()),
+                         ['1.json', '2.json'])
 
     def test_the_rest_of_the_wait_survives_a_second_loss(self):
         sup = self.resumed(self.lost(limit=limit()))

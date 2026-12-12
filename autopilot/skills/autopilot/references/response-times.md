@@ -63,11 +63,11 @@ To answer a trivial prompt:
 | `preflight` | Worktree for a dirty tree, model-spec override, active session; in the setup gate: an optional item, doc drift, a newer tool release (a timeout continues and changes nothing; for a config change of a new version it also records `keep`) | 10 min | — | recommended |
 | `plan_pick` | Which plan to run when several exist | never | — | waits |
 | `plan_review` | "Any changes?" after plan-only planning | 30 min | — | no changes |
-| `review_pick` | The runner's "Review the plan before implementation?": External reviewer, Same agent or Skip review | 10 min | — | External reviewer, else Same agent (after a revision: Skip review) |
-| `review_apply` | The runner's "Which findings should be applied?" | 15 min | — | the findings the agent's assessment accepts; with no recommendation, the CRITICAL and MAJOR ones |
+| `review_pick` | The runner's "Review the plan before implementation?", or "Review the design before planning?" of a design session: External reviewer, Same agent or Skip review | 10 min | — | External reviewer, else Same agent (after a revision: Skip review) |
+| `review_apply` | The runner's "Which findings should be applied?" of a plan review or a design review | 15 min | — | the findings the agent's assessment accepts; with no recommendation, the CRITICAL and MAJOR ones |
 | `plan_check` | Redesign a plan the runner cannot use (or run one with warnings) | 15 min | — | redesign (or run as is, for minor warnings) |
 | `triage` | One story or an epic: the path of a new task | 15 min | — | recommended path |
-| `design` | Design (epic) draft review | 60 min | 15 min before | accept, or revise with the gaps found |
+| `design` | Design (epic) draft review: the `━━━ Design Draft ━━━` of a design session (`design create`), and the design-review question of a flow | 60 min | 15 min before | accept, or revise with the gaps found |
 | `text` | Free-text prompt without a safe default | never | — | waits |
 
 Never timed, always waiting for the user: the task description, a required
@@ -82,12 +82,11 @@ It is a value of the `decide` key, not a new config key. The default stays
 
 | Who | With `decide = 0` |
 |---|---|
-| SIMPLE worker | Skips the explanation and the question. Runs after the plan review. |
-| Story worker | Runs in its story worktree, as before. |
+| The conductor | A SIMPLE flow skips the explanation and the question, and runs in the recommended place after the plan review. A story of an epic runs in its story worktree, as before. |
 | `autopilot-run` | Skips the start question and starts no `ask-timer`. |
 | The question queue | Answers a `decide` question that still arrives with its recommendation, at once, `by auto`. |
 
-The workers and `autopilot-run` log the decision `by auto` with the reason
+The conductor and `autopilot-run` log the decision `by auto` with the reason
 `decide = 0`. The chat posts one line: `⏩ Implement <story or plan> →
 implement in <place> (decide = 0)`. The report lists the decision with
 those made without the user, not with the timeouts.
@@ -114,15 +113,16 @@ started with.
 
 | Asked by | Timer | Commands |
 |---|---|---|
-| The runner (planner questions, draft, plan review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
+| The runner (planner questions, plan or design draft, plan or design review, runtime prompts) | The driver's supervisor: fires even when the chat is idle | `recommend` (what to send), `extend`, `answer` |
 | The agent (`decide`, `run_start`, `limit`, `recovery`, `preflight`, `plan_pick`) | `ask-timer` | `start` (with `--text`: the form to show again), `wait`, `cancel`, `extend` |
-| A flow worker or the orchestrator (`triage`, `design`, `decide`, and every runner prompt of a worker session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
+| The conductor, a decision model or the orchestrator (`triage`, `design`, `decide`, `recovery`, and every runner prompt of a flow session) | The queue head timer of the flow; the safety deadline for a runner prompt that no question claims | `question add`, `shown`, `answer`, `extend` |
 
 ## The Queue Head Timer
 
-In a flow with workers (`orchestrator.md`), every critical question goes
-through the flow's question queue. The queue serves one question at a
-time:
+In a flow (`orchestrator.md`), every critical question goes through the
+flow's question queue. The queue timers belong to the conductor and the
+driver. The chat only shows each question (`question shown`) and reads the
+reply (`question answer`). The queue serves one question at a time:
 
 ```
 question add ─► queued ─► head (the oldest open question) ─► question shown ─► timer runs
@@ -131,13 +131,15 @@ question add ─► queued ─► head (the oldest open question) ─► questio
                      no reply ─► the recommendation (by auto) ◄───┘ at the deadline
 ```
 **Note:** only the head has a running timer, and it starts when the
-orchestrator shows it. No queued question expires before the user saw it.
+orchestrator shows it. While a chat watches the flow, no queued question
+expires before the user saw it.
 
 - The response time is the `--decision` key of `question add`: `triage`
   (15 min) for one story or an epic, `design` (60 min, reminder 15 min
-  before) for the epic draft and the design-review question, `decide` for
-  the implement-or-stop question of a SIMPLE worker.
-- A runner prompt of a worker session (`queue: true`) has a safety
+  before) for the epic draft (also the draft of a design session) and the
+  design-review question, `decide` for the implement-or-stop question of a
+  SIMPLE flow.
+- A runner prompt of a flow session (`queue: true`) has a safety
   deadline: 3 times the `runtime` timeout (30 minutes by default). It is
   built in, not a config key. `runtime = never` gives no safety deadline. A `never` on another key,
   such as `question` or `draft`, does not stop it.
@@ -148,9 +150,15 @@ orchestrator shows it. No queued question expires before the user saw it.
   recommendation, else the safe fallback, and logs it `by auto` with
   `safety deadline, no question add`. Free text without a recommendation
   gets no answer: the prompt stays open and still needs input.
-- A head that is not shown never expires. A shown head that comes back to
-  a new chat (`REPLAY`) keeps its deadline. A shown head with no reply comes
-  back once as `REPOST` ("Reminders" below).
+- A head that is not shown never expires while a chat watches the flow.
+  When no chat watches (no live `flow next`, and no watch ended in the last
+  3 min), the conductor starts the timer of the head at its next pass and
+  sends one driver notification. A `pending` flow has no conductor yet, so
+  the triage head has no deadline until the chat shows it. When the notification fails or the system
+  has no tool for it, it also sends the wake line to the chat of the flow. A head with no recommendation gets the
+  notification too, but no deadline: it waits for the user. A shown head that
+  comes back to a new chat (`REPLAY`) keeps its deadline. A shown head with
+  no reply comes back once as `REPOST` ("Reminders" below).
 - `question extend <qid> --by 30m` gives more time; `--never` turns the
   auto-answer off.
 
@@ -178,7 +186,7 @@ and end the turn ("Reminders of runner prompts" in `hosts.md`).
 
 Show every timed question as plain text, as the last part of the last
 message, and end the turn ("Showing a Question" in `hosts.md`). Nothing
-follows the question. Never use a blocking dialog for it. Always state the worker that waits, the
+follows the question. Never use a blocking dialog for it. Always state who waits, the
 recommendation and the clock time of the default. For a queue question the
 driver builds this form (`text` of `question shown`), so the chat copies it:
 
@@ -191,7 +199,7 @@ Question f1.q2: Implement the plan now?
 Recommended: Implement in a new worktree (plan accepted, 6 tasks, tests included)
 Default: the recommended answer is taken at 16:40 (in 60 min).
 Reply a number from 1 to 4. Reply wait for 30 more minutes.
-The simple worker waits for this answer.
+The flow waits for this answer.
 ```
 
 Use the clock time and the duration. A question with no auto-answer says
@@ -222,7 +230,7 @@ tool), use it for every reminder and for the first ask of each question.
 
 | User says | Action |
 |---|---|
-| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m`. An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
+| "wait", "more time", "give me more time", "I'm reading" | A queue question: `AP question answer <qid> --reply "wait"` (30 min more). A runner prompt: `AP extend <session> --prompt <id> --by 30m` (on a prompt that a queue question holds, it moves the timer of that question, and it refuses when that question is already answered). An agent timer: `AP ask-timer extend --id ... --by 30m`. Confirm the new time. |
 | "never", "no auto-answer", "I'll answer later", "don't decide for me" | `--never`: no auto-answer for this question |
 | "don't wait for me", "decide yourself" | Answer now with the recommendation (`--by agent`), log it |
 | "for this run, wait an hour on everything" | Pass `AUTOPILOT_TIMEOUTS` on the next `plan`/`run`, and use `--seconds` on agent timers |

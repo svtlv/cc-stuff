@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from test_autopilot import FAKE, python_tool  # noqa: E402
 from test_autopilot_flows import DESIGN, DRIVER, git  # noqa: E402
 from test_autopilot_steps import EPIC, PLAN, SMALL, EpicRepo  # noqa: E402
@@ -145,7 +146,16 @@ class EndToEnd(EpicRepo):
         return json.loads(path.read_text(encoding='utf-8'))
 
 
-class SimpleFlow(EndToEnd):
+class WorkerFlow(EndToEnd):
+    """EndToEnd on the old worker path: `driver_steps = off`, so no conductor starts and the test
+    plays the orchestrator and its workers."""
+
+    def setUp(self):
+        super().setUp()
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
+
+
+class SimpleFlow(WorkerFlow):
 
     def test_simple_flow_from_the_plan_to_the_report(self):
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
@@ -214,7 +224,7 @@ class SimpleFlow(EndToEnd):
                          [('simple-1', 'released')])
 
 
-class ComplexFlow(EndToEnd):
+class ComplexFlow(WorkerFlow):
 
     def test_complex_flow_with_parallel_stories_a_dependent_story_and_the_final_pr(self):
         self.write(DESIGN, SMALL)
@@ -316,7 +326,7 @@ class ComplexFlow(EndToEnd):
         self.assertEqual(report['steps'][0]['state'], 'done')
 
 
-class DecisionsBeforeAnyRunner(EndToEnd):
+class DecisionsBeforeAnyRunner(WorkerFlow):
 
     def test_triage_design_and_review_then_a_new_chat_takes_over_an_open_question(self):
         self.env['CLAUDE_CODE_SESSION_ID'] = 'chat-1'

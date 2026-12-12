@@ -3,7 +3,7 @@
 The class is composed of mixins, one concern per module:
 
     core       state and events, launch, the runner process, the restart loop
-    scan       the output reader, sections, plan review lines, model selections
+    scan       the output reader, sections, plan and design review lines, model selections
     limits     rate-limit episodes
     login      the pause of a login that stopped working
     network    the wait of a run whose CLI lost its network
@@ -12,13 +12,15 @@ The class is composed of mixins, one concern per module:
     attention  waking the owner chat, lingering after the end
     survive    a lost state folder or worktree under a live run
     restore    the state that a new supervisor takes over from a lost one (a base of core)
+    decision   the one attempt of a decision model (a session of kind decide)
 """
 import os
 from pathlib import Path
 
-from .. import common, hostenv, jobs, sleepguard
+from .. import common, decidelaunch, hostenv, jobs, sleepguard
 from .attention import AttentionMixin
 from .core import ResumeBlocked, SupervisorCore
+from .decision import DecisionMixin
 from .limits import LimitMixin
 from .login import LoginMixin
 from .network import NetworkMixin
@@ -31,7 +33,7 @@ __all__ = ['cmd_supervise', 'describe_prompt', 'fallback_answer', 'ResumeBlocked
 
 
 class Supervisor(SupervisorCore, ScanMixin, LimitMixin, LoginMixin, NetworkMixin, PromptMixin,
-                 ProgressMixin, AttentionMixin, SurviveMixin):
+                 ProgressMixin, AttentionMixin, SurviveMixin, DecisionMixin):
     """Keeps one runner process alive, relays its prompts and records its progress."""
 
 
@@ -118,8 +120,9 @@ def cmd_supervise(args):
             finally:
                 guard.release()  # before linger(): a finished run needs no assertion
                 sup.leave_worktree()  # the worktree can be removed while linger waits
-            # after an account switch a new supervisor takes over: this one must exit at once
-            if not sup.switching or sup.stop_requested:
+            # after an account switch a new supervisor takes over: this one must exit at once.
+            # A decision model wakes no chat, so its supervisor never lingers
+            if (not sup.switching or sup.stop_requested) and not decidelaunch.is_decide(sup.meta):
                 sup.linger()
         except Exception as exc:  # report, never leave a silent dead session
             sup.state['status'] = 'failed'

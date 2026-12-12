@@ -22,9 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import (capabilities, cli, common, control, flowcmd, flows,  # noqa: E402
-                              gate, hostenv, ini, jobs, journal, remotes, routecheck, runcmd,
-                              sessions, setupcheck, templates, toolcheck, tools)
+from autopilot_driver import (capabilities, cli, common, conductlaunch, control,  # noqa: E402
+                              flowcmd, flows, gate, hostenv, ini, jobs, journal, remotes,
+                              routecheck, runcmd,
+                              plancmd, sessions, setupcheck, templates, toolcheck,
+                              tools)
 from test_autopilot_gate import EXE, GateCase, KEY, ROUTED, TOKEN, WRAPPER  # noqa: E402
 
 FLOW = 'flow-20261207-120000-abcd'
@@ -125,6 +127,9 @@ class PathMark(EnvironmentCase):
         self.patch(sessions, 'runner_has_plan_review', return_value=True)
         self.job = self.patch(jobs, 'launch_job')
         self.patch(sessions, 'launch_supervisor', side_effect=self.launch)
+        # `flow start` starts the conductor (driver_steps is on by default): no process here
+        self.patch(conductlaunch, 'start', side_effect=lambda flow, by: {
+            'flow': flow, 'by': by, 'method': 'popen', 'pid': None})
         self.patch(runcmd, 'plan_checks')
         self.patch(runcmd, 'place_check')
         self.patch(runcmd, 'flow_baseline', return_value=None)
@@ -157,7 +162,7 @@ class PathMark(EnvironmentCase):
         return result, common.read_json(sdir / 'session.json'), self.job.call_args[0][4]['PATH']
 
     def plan(self, flow=None):
-        return self.call(sessions.cmd_plan, desc='add caching', step=None, no_context=True,
+        return self.call(plancmd.cmd_plan, desc='add caching', step=None, no_context=True,
                          flow=flow, cli_args=[], max_restarts=1)
 
     def run_plan(self, flow=None, new_worktree=False):
@@ -357,6 +362,7 @@ class FakeTools(GateCase):
             os.environ.pop(name, None)  # patch.dict restores them
         self.claude, self.codex_code, self.gh_code = LOGGED_IN, 0, 0
         self.probes = {}   # file name: (starts, versions)
+        self.lines = {}    # file name: the line of `--version` (the default is one number)
         self.probed, self.runs = [], []
         self.push, self.pushes = (0, ''), []  # the answer of each dry run; (argv, env, folder)
         self.commit = 0    # the exit code of `git rev-parse HEAD`
@@ -397,7 +403,7 @@ class FakeTools(GateCase):
         argv = [str(part) for part in argv]
         self.runs.append((argv, kwargs.get('env')))
         if argv[1:] == ['--version']:
-            return 0, '0.150.0'
+            return 0, self.lines.get(tool_name(argv[0]), '0.150.0')
         if argv[1:] == ['auth', 'status', '--json']:
             return self.claude
         if argv[1:] == ['login', 'status']:
@@ -432,8 +438,10 @@ class CheckCase(FakeTools):
         self.assertNotIn('telegram-secret', out.getvalue())
         report = json.loads(out.getvalue())
         for item in report['items']:
-            self.assertEqual(sorted(item), ['fix', 'item', 'ready', 'required', 'text'])
+            self.assertEqual(sorted(item),
+                             ['fix', 'item', 'needed_for', 'ready', 'required', 'text'])
             self.assertTrue(item['text'], item)
+            self.assertIn(item['needed_for'], (None, 'epic'))
             self.assertIn(item['ready'], (True, False, None))
             if item['ready'] is False:
                 self.assertTrue(item['fix'], item)
@@ -459,9 +467,13 @@ class SetupCheckItems(CheckCase):
         report, items = self.check()
         self.assertTrue(report['ok'] and report['ready'])
         self.assertEqual(list(items), [
-            'ralphex', 'git', 'python', 'agent:claude', 'agent:codex', 'repo_configs',
-            'notification_settings', 'config_changes'])
-        self.assertEqual({i['ready'] for i in items.values()}, {True})
+            'ralphex', 'epic_runner', 'git', 'python', 'agent:claude', 'agent:codex',
+            'repo_configs', 'notification_settings', 'config_changes'])
+        # the epic row is advice (required: False, needed_for: epic), so it is no part of this rule
+        self.assertEqual({i['ready'] for i in items.values()
+                          if i['required'] or not i['needed_for']}, {True})
+        self.assertEqual(self.state(items, 'epic_runner'), (False, True))
+        self.assertEqual(items['epic_runner']['needed_for'], 'epic')
         self.assertEqual(report['runner_path'], str(self.bin))
         self.assertEqual(self.state(items, 'agent:claude'), (True, True))
         self.assertEqual(self.state(items, 'agent:codex'), (False, True))  # the second CLI
@@ -605,6 +617,95 @@ UNKNOWN_ANSWERS = (
     (1, 'something new'),
     (None, ''),  # a timeout
 )
+
+
+class EpicRunnerRow(CheckCase):
+    """The row `epic_runner`: advice for an epic that never changes `ready`.
+
+    The fence sets AUTOPILOT_DESIGN=1, so each test here removes it (the environment of a
+    test is restored at its end).
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.direct()
+        os.environ.pop('AUTOPILOT_DESIGN', None)
+
+    def runner(self, version):
+        """The real probe keeps only the number of a version line (1.7.0 of v1.7.0-windows.8): the
+        row must read the full line, which `--version` prints and the version record holds."""
+        number = toolcheck.VERSION_RE.search(version)
+        self.probes = {'ralphex.windows': (True, [number.group() if number else None])}
+        self.lines = {'ralphex.windows': version}
+        return self.check()
+
+    def test_an_old_runner_opens_a_row_that_is_no_required_item(self):
+        report, items = self.runner('ralphex v1.7.0-windows.6')
+        row = items['epic_runner']
+        self.assertEqual((row['required'], row['ready'], row['needed_for']), (False, False, 'epic'))
+        self.assertIn('older than v1.7.0-windows.7', row['text'])
+        self.assertIn('needed for an epic', row['text'])
+        self.assertIn(gate.SETUP, row['fix'])
+        self.assertTrue(report['ready'])  # the setup is ready for new work that is no epic
+        self.assertEqual(self.state(items, 'ralphex'), (True, True))
+
+    def test_a_runner_with_the_design_step_has_a_ready_row(self):
+        for version in ('ralphex v1.7.0-windows.7', 'v1.7.0-windows.8', 'v1.8.0'):
+            with self.subTest(version=version):
+                report, items = self.runner(version)
+                row = items['epic_runner']
+                self.assertEqual((row['required'], row['ready'], row['needed_for'], row['fix']),
+                                 (False, True, 'epic', None))
+                self.assertIn('needed for an epic', row['text'])
+                self.assertTrue(report['ready'])
+
+    def test_an_unknown_version_and_no_runner_are_none(self):
+        report, items = self.runner('dev build')
+        self.assertIsNone(items['epic_runner']['ready'])
+        self.assertIsNone(items['epic_runner']['fix'])
+        self.assertIn('needed for an epic', items['epic_runner']['text'])
+        self.assertTrue(report['ready'])
+        self.probes = {}
+        self.remove('ralphex.windows')
+        report, items = self.check()
+        self.assertEqual(self.state(items, 'ralphex'), (True, False))
+        self.assertEqual(self.state(items, 'epic_runner'), (False, None))
+        self.assertFalse(report['ready'])  # the missing runner, not the epic row
+
+    def test_the_row_uses_the_probe_of_the_runner_and_starts_nothing_more(self):
+        self.runner('ralphex v1.7.0-windows.6')
+        runner = [args for path, args in self.probed if tool_name(path) == 'ralphex.windows']
+        self.assertEqual(len(runner), 1)
+        # the one run of `--version` is the one that read_again makes for the version record
+        started = [argv for argv, _ in self.runs if tool_name(argv[0]) == 'ralphex.windows']
+        self.assertEqual([argv[1:] for argv in started], [['--version']])
+
+    def test_a_runner_that_is_there_but_does_not_start_has_no_version_to_judge(self):
+        for starts in (False, None):
+            with self.subTest(starts=starts):
+                self.probes = {'ralphex.windows': (starts, None)}
+                self.lines = {'ralphex.windows': 'ralphex v1.7.0-windows.6'}
+                report, items = self.check()
+                self.assertEqual(self.state(items, 'ralphex'), (True, starts))
+                self.assertEqual(self.state(items, 'epic_runner'), (False, None))
+                self.assertIsNone(items['epic_runner']['fix'])  # no advice to upgrade
+                self.assertIs(report['ready'], starts is None)  # the `ralphex` row decides
+                self.assertEqual([a for a, _ in self.runs
+                                  if tool_name(a[0]) == 'ralphex.windows'], [])  # never started
+
+    def test_the_override_decides_before_the_version(self):
+        for override, version, expected in (('1', 'v1.7.0-windows.6', True),
+                                            ('0', 'v1.7.0-windows.7', False)):
+            with self.subTest(override=override), \
+                    mock.patch.dict(os.environ, {'AUTOPILOT_DESIGN': override}):
+                report, items = self.runner(version)
+                self.assertEqual(self.state(items, 'epic_runner'), (False, expected))
+                self.assertTrue(report['ready'])
+
+    def test_only_the_epic_row_has_needed_for(self):
+        report, items = self.runner('v1.7.0-windows.6')
+        self.assertEqual([name for name, row in items.items() if row['needed_for']],
+                         ['epic_runner'])
 
 
 class PushCheck(CheckCase):
@@ -1384,7 +1485,7 @@ class LaunchWithAnUncheckedLogin(FakeTools):
         """{command: (error or None, session.json, notes)} of `plan` and `run`."""
         base = {'flow': None, 'cli_args': [], 'max_restarts': 1}
         commands = {
-            'plan': (sessions.cmd_plan,
+            'plan': (plancmd.cmd_plan,
                      {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
             'run': (runcmd.cmd_run, {'plan': 'p.md', 'branch': None, 'worktree_path': None,
                                      'step': None, 'force': False, 'new_worktree': False,

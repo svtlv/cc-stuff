@@ -1,7 +1,7 @@
 """Autopilot 2: flow state (flow.json), worker claims, step states and the shared state root."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import subprocess
 import sys
@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
-from autopilot_driver import common, flows, layout, worktree  # noqa: E402
+from autopilot_driver import changes, common, flows, layout, worktree  # noqa: E402
 from autopilot_driver.supervisor.attention import AttentionMixin  # noqa: E402
 from test_autopilot import prepare_worktree  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
@@ -111,6 +111,7 @@ class FlowRepo(Repo):
 class FlowFile(FlowRepo):
 
     def test_flow_start_writes_flow_json_and_prints_the_absolute_state_root(self):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the file only
         self.write('wip.txt', 'before the flow\n')
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='orchestrator-chat')
         out = self.ap('flow', 'start', '--kind', 'simple', '--task', ' add   caching ', env=env)
@@ -193,6 +194,7 @@ class FlowFile(FlowRepo):
 class Claims(FlowRepo):
 
     def test_claims_and_restart_counts_read_back_by_a_new_flow_status(self):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the claims of chat workers
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'x')['flow']
         first = self.ap('flow', 'claim', '--flow', flow, '--worker', 'w1', '--stage', 'plan')
         self.assertEqual((first['worker'], first['stage'], first['step'], first['state'],
@@ -384,6 +386,7 @@ class StateRoot(FlowRepo):
         wt = self.linked_worktree()
         (self.repo / 'sub').mkdir()
         env = dict(self.env, AUTOPILOT_STATE_DIR='rel-state')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the root only
         out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'x', env=env)
         root = (self.repo / 'rel-state').resolve()
         self.assertEqual(Path(out['state_root']).resolve(), root)
@@ -490,6 +493,28 @@ class FlowSessions(FlowRepo):
                          ('worker-chat', '2', 'my own words'))
         self.assertTrue(runner[runner.index('--plan') + 1].startswith('my own words Autopilot'))
 
+    def test_plan_step_gives_the_runner_the_changes_that_the_story_applied(self):
+        flow = self.design_flow()
+        before = (self.repo / DESIGN).read_bytes()
+        old, runner = self.start_plan(args=('--flow', flow, '--step', '3'))
+        brief, context = runner[runner.index('--plan') + 1].split(' Autopilot context: ')
+        for n, (sid, text) in enumerate((('3', 'Add a zebra\ncolumn'), ('2', 'not for this one'),
+                                         ('3', 'Sort the list')), 1):
+            changes._append(flow, f'c{n}', sid, 'story', 'applied', text=text)
+        meta, runner = self.start_plan(args=('--flow', flow, '--step', 'Story 3'))
+        block = 'Changes asked by the user: (c1) Add a zebra column (c3) Sort the list'
+        self.assertEqual(runner[runner.index('--plan') + 1],
+                         f'{brief} {block} Autopilot context: {context}')
+        # an output shows the target, and the launcher and the watchdog compare it
+        self.assertEqual((meta['target'], old['target']), (brief, brief))
+        _, runner = self.start_plan('--no-context', args=('--flow', flow, '--step', '3'))
+        self.assertEqual(runner[runner.index('--plan') + 1], f'{brief} {block}')
+        _, runner = self.start_plan(args=('--desc', 'my own words', '--flow', flow,
+                                          '--step', '3'))
+        self.assertEqual(runner[runner.index('--plan') + 1],
+                         f'my own words {block} Autopilot context: {context}')
+        self.assertEqual((self.repo / DESIGN).read_bytes(), before)
+
     def test_plan_step_needs_a_flow_with_a_design(self):
         code, out = self.ap('plan', '--step', '3', ok=False)
         self.assertEqual((code, out['error']),
@@ -514,6 +539,7 @@ class FlowBaseline(FlowRepo):
 
     def test_the_baseline_of_flow_start_moves_the_same_files_as_v1(self):
         self.write('wip.txt', 'before the flow\n')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the file only
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
         baseline = self.flow_json(flow)['baseline']
         self.assertEqual(list(baseline), ['wip.txt'])
@@ -545,6 +571,19 @@ class FlowBaseline(FlowRepo):
         self.assertEqual(worktree.flow_baseline('flow-v1'), {'a': 'h'})
         self.assertIsNone(worktree.flow_baseline('flow-none'))
         self.assertIsNone(worktree.flow_baseline('../bad id'))
+
+
+class WorktreePath(unittest.TestCase):
+    """Git lists a worktree as C:/x on Windows: the driver keeps one form of it."""
+
+    def test_a_forward_slash_path_gets_the_form_of_windows(self):
+        with unittest.mock.patch.object(worktree, 'Path', PureWindowsPath):
+            self.assertEqual(worktree.os_path('C:/Users/me/ws/repo/Add-the-cache'),
+                             'C:\\Users\\me\\ws\\repo\\Add-the-cache')
+
+    def test_a_path_of_this_system_stays(self):
+        here = str(Path(__file__).resolve().parent)
+        self.assertEqual(worktree.os_path(here), here)
 
 
 if __name__ == '__main__':

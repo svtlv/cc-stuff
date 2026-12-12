@@ -1,7 +1,9 @@
 """The facts of each agent host, and the clean environment of the supervisor and the runner.
 
-`HOSTS` is the one table of the agent hosts: the variables that show a host, the id of its chat and
-its sandbox. `procinfo.detect_host`, `wake.host_session_id` and `clean_env` read it at call time.
+`HOSTS` is the one table of the agent hosts: the variables that show a host, the id of its chat,
+its sandbox, the headless command of a decision model (`headless_of`) and the flags that pick its
+model and effort (`model_args`). `procinfo.detect_host`,
+`wake.host_session_id` and `clean_env` read it at call time.
 So a new host needs one row there, and no other code ("Add a New Host" in `hosts.md`).
 
 The chat that starts a run sets session variables (`CLAUDECODE`, `ORCA_*`, `CLAUDE_CODE_*`,
@@ -36,6 +38,7 @@ package.
 import hashlib
 import json
 import os
+import re
 from typing import NamedTuple
 
 
@@ -47,15 +50,22 @@ class Host(NamedTuple):
     sandbox: tuple = ()     # one of these is set: the host runs the command in a sandbox
     no_network: tuple = ()  # one of these is set: the sandbox has no network
     removed: tuple = ()     # more session variables; `NAME*` is each name that starts with NAME
+    executor: str = ''      # the ralphex `executor` value whose CLI this host is
+    headless: tuple = ()    # the command of a decision model with no chat (the prompt follows)
+    model_args: tuple = ()  # the flags that pick a model; `{}` is the model
+    effort_args: tuple = ()  # the flags that pick an effort; `{}` is the effort
 
 
 # the first host with a set marker is the host of the command
 HOSTS = (
     Host('claude-code', markers=('CLAUDECODE', 'CLAUDE_CODE_SESSION_ID'),
-         session_id='CLAUDE_CODE_SESSION_ID', removed=('CLAUDE_CODE_*',)),
+         session_id='CLAUDE_CODE_SESSION_ID', removed=('CLAUDE_CODE_*',),
+         executor='claude', headless=('claude', '-p'), model_args=('--model', '{}'),
+         effort_args=('--effort', '{}')),
     Host('codex', markers=('CODEX_THREAD_ID', 'CODEX_SANDBOX'), session_id='CODEX_THREAD_ID',
          sandbox=('CODEX_SANDBOX',), no_network=('CODEX_SANDBOX_NETWORK_DISABLED',),
-         removed=('CODEX_SANDBOX*',)),
+         removed=('CODEX_SANDBOX*',), executor='codex', headless=('codex', 'exec'),
+         model_args=('-m', '{}'), effort_args=('-c', 'model_reasoning_effort="{}"')),
     Host('gemini-cli', markers=('GEMINI_CLI',)),
     Host('opencode', markers=('OPENCODE',)),
 )
@@ -78,6 +88,35 @@ KEPT_NAMES = frozenset(ACCOUNT_VARS) | {'CLAUDE_CONFIG_DIR', 'CODEX_HOME'}
 # (config folder variable, its default below the home folder, the folder whose content belongs to
 # a session): one Codex session, and the plugin folders that Claude Code puts on PATH
 SESSION_ROOTS = (('CODEX_HOME', '.codex', 'tmp'), ('CLAUDE_CONFIG_DIR', '.claude', 'plugins'))
+
+
+def headless_of(executor):
+    """The command tuple of the decision model of the ralphex `executor`; None for no such host."""
+    for host in HOSTS:
+        if host.executor and host.executor == executor and host.headless:
+            return host.headless
+    return None
+
+
+# a model or an effort that goes into a command: a plain word, so no value can add a flag, break a
+# quote or reach a shell (a Windows batch launcher runs through one)
+FLAG_VALUE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+
+
+def model_args(executor, model, effort):
+    """The flags of the ralphex `executor` that pick a model and an effort, as a list.
+
+    A value of None adds nothing, and so does a value that is not a plain word (`FLAG_VALUE`),
+    so the host decides it. An executor with no row gives an empty list.
+    """
+    for host in HOSTS:
+        if host.executor and host.executor == executor:
+            flags = []
+            for pattern, value in ((host.model_args, model), (host.effort_args, effort)):
+                if pattern and isinstance(value, str) and FLAG_VALUE.fullmatch(value):
+                    flags += [part.replace('{}', value) for part in pattern]
+            return flags
+    return []
 
 
 def any_set(names):

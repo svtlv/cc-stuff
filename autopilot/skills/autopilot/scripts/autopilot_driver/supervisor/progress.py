@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .. import common, uncommitted
 from ..common import HEARTBEAT_S, now, STALL_S
-from ..events import model_how, model_label, steps_summary
+from ..events import DESIGN_MODES, model_how, model_label, steps_summary
 
 
 def stop_label(index, count, title):
@@ -66,8 +66,10 @@ class ProgressMixin:
                       **({'via': via} if via else {})})
         self.state['steps'] = steps[-300:]
         if step['phase'] != 'implementing tasks':
+            # a design session prints the plan headers: its line names the design (noun)
+            design = {'noun': 'design'} if self.meta.get('mode') in DESIGN_MODES else {}
             self.event('phase-start', section=step['section'], phase=step['phase'], model=model,
-                       how=how, **({'via': via} if via else {}))
+                       how=how, **({'via': via} if via else {}), **design)
             return
         tasks = self.plan_progress() or {}
         self.state['tasks'] = tasks

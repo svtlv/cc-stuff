@@ -62,7 +62,7 @@ the required changes first, then offer the optional ones.
 | With agrouter or without it | `claude_command`, `claude_args`, `codex_command`, the classifier sections of agrouter |
 | Claude or Codex for the work | `executor`, `codex_sandbox`, `pass_claude_md` |
 | The second model for reviews | `external_review_tool`, `custom_review_script`, `max_external_iterations` |
-| Fixed or routed models | `plan_model`, `task_model`, `review_model`, `codex_model`, the model sections of agrouter |
+| Fixed or routed models | `plan_model`, `design_model`, `task_model`, `review_model`, `codex_model`, the model sections of agrouter |
 | Notifications | each `notify_*` key |
 | Other settings, one topic for each group | limits and timeouts, response times of autopilot, folders, colors |
 

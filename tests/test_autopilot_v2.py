@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
-from autopilot_driver import common, layout, sessions  # noqa: E402
+from autopilot_driver import common, layout, plancmd  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
 # a runner that records its arguments and ends at once
@@ -111,8 +111,11 @@ class Repo(unittest.TestCase):
                 'status') not in ('done', 'failed', 'stopped'):
             time.sleep(0.1)
         # Windows cannot remove the temp folder while the supervisor has its log open
-        while os.name == 'nt' and time.time() < deadline \
-                and common.pid_alive(start['supervisor_pid']):
+        # and while its runner (or a Git process of it) works: it holds a file of the folder
+        while os.name == 'nt' and time.time() < deadline and any(
+                pid and common.pid_alive(pid) for pid in (
+                    start['supervisor_pid'],
+                    (common.read_json(state, {}) or {}).get('child_pid'))):
             time.sleep(0.1)
         return meta, runner
 
@@ -249,19 +252,19 @@ class DocsLayout(Repo):
 class PlanContext(Repo):
 
     def test_context_block_text(self):
-        prompt, extra = sessions.plan_prompt('add caching ', str(self.repo))
+        prompt, extra = plancmd.plan_prompt('add caching ', str(self.repo))
         self.assertTrue(prompt.startswith('add caching Autopilot context: Side findings:'), prompt)
         self.assertIn('backlog item in docs/backlog/', prompt)
         self.assertIn('its own new folder from mktemp -d', prompt)
         self.assertEqual(extra, {'context': {'files': [], 'backlog': 'docs/backlog'}})
         self.write('CLAUDE.md')
         self.write('docs/architecture/overview.md')
-        prompt, extra = sessions.plan_prompt('add caching', str(self.repo))
+        prompt, extra = plancmd.plan_prompt('add caching', str(self.repo))
         self.assertIn('before planning, read CLAUDE.md, docs/architecture/overview.md.', prompt)
         self.assertEqual(extra['context']['files'], ['CLAUDE.md', 'docs/architecture/overview.md'])
         # one line: no newline reaches a runner started through a .cmd file on Windows
         self.assertNotIn('\n', prompt)
-        self.assertEqual(sessions.plan_prompt('add caching', str(self.repo), no_context=True),
+        self.assertEqual(plancmd.plan_prompt('add caching', str(self.repo), no_context=True),
                          ('add caching', {'context': None}))
 
     def test_context_block_in_the_runner_argv(self):

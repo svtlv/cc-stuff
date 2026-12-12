@@ -178,6 +178,13 @@ def mark_stale(q, why, t=None):
     stale_note(q, why)
 
 
+def cancel_one(q, why, t):
+    q.update(state='cancelled', stale_reason=why, ended=t)
+    save(q)
+    flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} cancelled",
+             reason=why, question=q['question'])
+
+
 def new_answer(q, a, by, reason, waited, t):
     """The answer that the journal stores; None when the answer ends here: the session prompt is
     gone (q is stale now), or it is pending (q keeps the answer)."""
@@ -223,7 +230,8 @@ def settle(q, a=None, by=None, reason=None, waited=None, t=None):
 
     An open journal of q wins: its stored answer is delivered, not a. Without a, only an open
     journal is continued. A session prompt that is not open any more makes a new answer stale:
-    nothing is sent. A pending prompt: q keeps the answer. A journal that cannot be read raises
+    nothing is sent. A pending prompt: q keeps the answer. A cancelled q (the flow ended before the
+    journal did) stays cancelled: its journal only closes. A journal that cannot be read raises
     FlowError and changes nothing.
     """
     t = now() if t is None else t
@@ -239,7 +247,8 @@ def settle(q, a=None, by=None, reason=None, waited=None, t=None):
                     return
             j = journal.begin(ops, 'answer', q['qid'], params={'qid': q['qid']},
                               steps=ANSWER_STEPS, data={'answer': stored} if stored else None)
-            deliver(q, j, t)
+            if q['state'] != 'cancelled':
+                deliver(q, j, t)
             j.finish()
     except journal.JournalError as exc:
         raise FlowError(f"the answer of {q['qid']} cannot go on: {exc}") from None

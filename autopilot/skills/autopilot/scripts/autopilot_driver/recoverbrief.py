@@ -7,9 +7,14 @@ from .common import one_line
 from .flows import abs_state_root
 from .layout import SAFETY_RULES
 
-# agents/story-worker.md of this plugin: a general worker whose prompt cache lasts 1 hour. Only
-# the worker of a story starts as it, and only Claude Code has it.
-STORY_AGENT = 'autopilot:story-worker'
+
+DESIGN_LABELS = {'design': 'design session', 'design-review': 'design review session'}
+
+
+def session_label(meta):
+    """The name of a session in an item text: from its mode, so a lost design session says so.
+    The command of the item stays `AP resume <id>`: the resume carries the old argv."""
+    return DESIGN_LABELS.get((meta or {}).get('mode'), 'session')
 
 
 def is_draft(q):
@@ -32,10 +37,6 @@ def brief(part, item, first):
            'flow': part.flow, 'role': part.role, 'task': part.info.get('task'), 'draft': draft,
            'open_questions': [q['qid'] for q in part.questions if q['state'] == 'open'],
            'done': done}
-    agent = None
-    if part.role.startswith('story '):
-        out['agent_type'] = STORY_AGENT
-        agent = f'{STORY_AGENT} (Claude Code; another host starts a general worker)'
     env = f'AUTOPILOT_STATE_DIR={part.info.get("state_root") or abs_state_root()}'
     where = [f"stage {item['stage']}", item['story'],
              f"session {item['session']}" if item['session'] else None]
@@ -46,8 +47,7 @@ def brief(part, item, first):
     note = item.get('handoff') or {}  # what the worker before this one left to the driver
     branch = f"branch {note['branch']}" if note.get('branch') else None
     place = f"; in place of {', '.join(item['replaces'])}" if item['replaces'] else ''
-    rows = [('worker', f'{part.worker} (role: {part.role}{place}); follow references/worker.md'),
-            ('agent type', agent),
+    rows = [('worker', f'{part.worker} (role: {part.role}{place})'),
             ('flow', f"{part.flow}: {one_line(out['task'])}"), ('env', env),
             ('safety', ' '.join(SAFETY_RULES)),
             ('at', ' · '.join(x for x in where if x)),

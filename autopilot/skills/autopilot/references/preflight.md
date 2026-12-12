@@ -12,7 +12,7 @@ new work ─► tool list ─► AP doctor + AP setup-check
                     ▼
         run setup, or stop (untimed) ─► setup ─► user steps ─► "done" ─► check again
                                                       ▲──── still missing ─────┘
-existing flow, resume, runner restart, story worker, recovery ─► no gate
+existing flow, resume, runner restart, conductor, recovery ─► no gate
 ```
 **Note:** only new work waits. A required item waits for the user with no
 time limit. An optional item gets a timed offer, and the work continues
@@ -22,10 +22,10 @@ without a reply. `AP` is the driver (`driver.md`).
 
 | Request | Gate |
 |---|---|
-| A new flow, or a new `plan`, `plan-review` or `run` with no existing flow | yes |
+| A new flow, or a new `plan`, `plan-review`, `design create`, `design review` or `run` with no existing flow | yes |
 | An existing flow or session: continue, resume, reattach, watch or pause it | no |
 | A runner restart, a watchdog action, a limit recovery | no |
-| A worker, also a story worker, and the inline mode with a flow id | no |
+| The conductor of a flow, a decision model, and the inline mode with a flow id | no |
 
 Work with no gate never waits for the setup, also when a required item is
 open.
@@ -164,6 +164,8 @@ last part of the message. Nothing follows the question.
 - Name each item in one line, then ask: run setup now (Recommended), or
   continue. Without a reply within the response time, continue and log it:
   setup needs the user and never runs unattended.
+- Skip each row with `needed_for: "epic"` (the row `epic_runner`). The epic
+  item is shown only when `flow kind` refuses: see "An Epic Item".
 - An `update:<tool>` item is the question of "An Update".
 - A `config:<id>` item: a new version added or changed a setting. Do not
   ask to run setup. Follow
@@ -179,6 +181,34 @@ last part of the message. Nothing follows the question.
 - A read-only remote (`git_push` is false): runs keep their commits local.
   An epic is different. Before it starts, say that `design start` must push
   `epic/<slug>`, so the epic stops there without push access.
+
+## An Epic Item
+
+An epic needs a runner with the design step (ralphex.windows
+v1.7.0-windows.7 or newer). The item `epic_runner` says that the runner is
+older. It is no item of the general gate: it is in neither
+`setup_gate.required` nor `setup_gate.optional`. So a SIMPLE flow, `plan`
+and the timed offer of "Optional Items" ignore it.
+
+```
+flow kind ... complex ─► runner has the design step ─ yes ─► kind recorded
+flow start --kind complex            └─ no ─► error: epic_runner + fix
+                                                  └─► setup ─► same command again
+```
+**Note:** only the epic path checks the runner for the design step. The
+refusal leaves the flow `pending`, and `flow start` makes no flow.
+
+When `AP flow kind --flow <flow> --kind complex` or
+`AP flow start --kind complex` refuses with `epic_runner`, show the item in
+one line with its `text` and `fix`. Then ask the untimed question of "A
+Required Item": run setup now (Recommended), or stop. After the upgrade,
+run `flow kind` again (or `flow start --kind complex`, which made no flow). A runner with an
+unknown version never blocks.
+
+`setup-check` (the row `epic_runner`, `needed_for: "epic"`) and
+`doctor --json` (`setup_gate.epic`) show the same item earlier. They are
+advice and never open the gate: the refusal of `flow kind` is the final
+check.
 
 ## Running Setup From Another Skill
 

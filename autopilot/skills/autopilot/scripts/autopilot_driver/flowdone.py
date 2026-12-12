@@ -10,45 +10,113 @@ live. A runner launch opens the flow under the same lock, so the one that comes 
 
 `flow_finished` is the wider test of the watchdog: also an older flow, with a publish record and
 no `done`, gets no restart and no wake-up. `reopened` in flow.json, the time of the launch that
-opened the flow again, turns that older rule off: the record is of the work before.
+opened the flow again, turns that older rule off: the record is of the work before. A merge
+conflict that a conductor still handles (`conflict_open`) is work left too.
 
-Layer: it imports only `common` and `flows`.
+The end and the record of the conductor (`end_record`) share the flow lock with `reopen`: a run whose
+launch began while a simple flow was open keeps its conductor, whichever comes last.
+
+Layer: it imports only `common`, `conductrec` and `flows`.
 """
-from . import common
+from . import common, conductrec
 from .common import die, emit, log_decision, now, session_dir, write_json
 from .flows import (
-    DONE, edit_flow, flow_file, flow_sessions, FlowError, load_flow, queue_summary,
+    DONE, edit_flow, flow_file, flow_sessions, FlowError, load_flow, queue_summary, QUIET_STATES,
     run_flow_command, STOP_STATES)
 
 WORK_LEFT = ('queued', 'planning', 'running', 'merging')  # a story with work left
 
 
+def conflicted(step):
+    """True for a story of flow.json that a merge conflict blocked: a fix can still merge it."""
+    return step.get('state') == 'blocked' and bool(step.get('conflicts'))
+
+
+def conflict_open(info):
+    """True when a story has a merge conflict and the flow has a conductor that did not end: its
+    `merge-conflict` decision goes on. A flow with no conductor keeps its rule: `blocked` ends."""
+    if not any(conflicted(step) for step in (info.get('steps') or {}).values()):
+        return False
+    rec = conductrec.read(info['flow'])
+    return rec is not None and rec.get('state') not in conductrec.FINAL
+
+
 def flow_finished(info):
     """True for a flow that needs no restart and no wake-up: it is done, or an older one with a
-    publish. A complex flow needs its pull request and no story with work left, because that pull
-    request can be a draft. A simple flow needs its publish record."""
+    publish. A complex flow needs a pull request that has every merge (`epic_published`) and no
+    story with work left: an early draft of the request is no end, so a conductor that died before
+    the last publish still restarts. A simple flow needs the publish record of a done run (`done` is
+    false for the draft of a failed or stopped run: it is no end)."""
     if info.get('state') == DONE:
         return True
     if info.get('reopened'):
         return False
     if info.get('kind') == 'complex':
-        return bool((info.get('epic') or {}).get('pr')) and all(
+        return epic_published(info) and all(
             (story.get('state') or 'queued') not in WORK_LEFT
-            for story in (info.get('steps') or {}).values())
-    return info.get('kind') == 'simple' and bool(info.get('publish'))
+            for story in (info.get('steps') or {}).values()) and not conflict_open(info)
+    saved = info.get('publish')
+    return info.get('kind') == 'simple' and bool(saved) and publish_done(saved)
+
+
+def publish_done(saved):
+    """True when the publish record of a simple flow (`publish` of flow.json) is of a done run. A
+    record of an older version has no `done`: its run session says (a missing one counts as done)."""
+    if saved.get('done') is not None:
+        return bool(saved['done'])
+    session = saved.get('session')
+    if not session:
+        return True
+    status = (common.read_json(common.state_root() / 'sessions' / str(session) / 'state.json', {})
+              or {}).get('status')
+    return status in (None, 'done')
+
+
+def live_sessions(flow):
+    return [s['session'] for s in flow_sessions(flow) if s['alive']]
 
 
 def close(info, why, by='autopilot'):
     """Make the flow of `info` done, inside an edit_flow block: None, or why it stays as it is."""
     if info.get('state') in STOP_STATES:
         return f"it is {info['state']} (flow stop)"
-    live = [s['session'] for s in flow_sessions(info['flow']) if s['alive']]
+    live = live_sessions(info['flow'])
     if live:
         return f"it has a live session ({', '.join(live)})"
     if info.get('state') != DONE:
-        info['state'] = DONE
+        # ends: `questions.sweep` cancels each open question that was asked before this end
+        info.update(state=DONE, done_at=now(), ends=(info.get('ends') or 0) + 1)
         note(info['flow'], 'the flow is done', why, by)
     return None
+
+
+def epic_published(info):
+    """True when the pull request of the epic has every merge: its last publish came after the last
+    merge. The request of an earlier publish can be a draft that misses the later stories, also when
+    a merge came before the save of the request (`published_all`: every story was done when the
+    publish held git_lock). A draft that waited for stories (`published_waiting`) is the end when
+    none of them is done now: a failed or blocked story ends the flow. A record with no such field
+    is judged by its times."""
+    epic = info.get('epic') or {}
+    steps = info.get('steps') or {}
+    merged = max((s.get('merged_at') or 0 for s in steps.values()), default=0)
+    if epic.get('published_all') is False and (
+            epic.get('published_waiting') is None
+            or any((steps.get(sid) or {}).get('state') == 'done'
+                   for sid in epic['published_waiting'])):
+        return False
+    return bool(epic.get('pr')) and (epic.get('published_at') or 0) >= merged
+
+
+def keep_open(flow, info):
+    """Mark an active flow `reopened` before the publish of its epic: with its request and a live
+    session it stays active, and `flow_finished` would call it finished, so no watchdog would
+    restart a conductor that a kill stopped there. info: its flow.json, when the caller has it."""
+    if info.get('reopened'):
+        return
+    with edit_flow(flow) as fresh:
+        if fresh.get('state') not in QUIET_STATES and not fresh.get('reopened'):
+            fresh['reopened'] = now()
 
 
 def close_epic(info):
@@ -59,19 +127,46 @@ def close_epic(info):
     return close(info, 'every story is merged and the pull request is open') is None
 
 
-def close_run(flow):
-    """After the publish of a done run with no story: True when its simple flow is done now."""
+def close_run(flow, why='its run is done and published', unless=None):
+    """After the publish of a done run with no story: True when its simple flow is done now. False
+    while a session of the flow is live, and in a stopped flow. unless(): called inside the flow
+    lock; True keeps the flow open (a newer run saved its session after the caller looked)."""
     if (load_flow(flow) or {}).get('kind') != 'simple':
         return False
     with edit_flow(flow) as info:
-        return close(info, 'its run is done and published') is None
+        if unless is not None and unless():
+            return False
+        return close(info, why) is None
 
 
-def reopen(flow, why='a new runner starts in it'):
-    """New work: open a done or finished flow again. The caller holds the flow lock."""
+def end_record(flow):
+    """The conductor record of a done flow becomes `done`: True. False when a launch opened the flow
+    again: the conductor has work."""
+    with common.file_lock(common.flow_dir(flow) / 'flow.lock'):
+        if (load_flow(flow) or {}).get('state') != DONE:
+            return False
+        conductrec.update(flow, state='done', step='done')
+        return True
+
+
+def reopen(flow, why='a new runner starts in it', run=None):
+    """New work: open a done or finished flow again. The caller holds the flow lock. run: the
+    session.json of the run that starts. When its launch began before the end of a simple flow, the
+    end did not see it, so the conductor gets its work back (the watchdog starts it). A run that the
+    user starts after the end has no conductor. The record comes before the flow: after a kill between
+    the two writes the flow is still done, so nothing starts, and the next launch does both again."""
     info = load_flow(flow)
-    if info and flow_finished(info):
-        t = now()
+    if not info:
+        return
+    t = now()
+    # also in a flow that a question opened first: the run began before the end all the same
+    if run and info.get('kind') == 'simple' and run.get('kind') == 'run' \
+            and info.get('state') not in STOP_STATES \
+            and (run.get('created') or t) <= (info.get('done_at') or 0) \
+            and (conductrec.read(flow) or {}).get('state') == 'done':
+        conductrec.update(flow, state='running', step=None)
+        note(flow, 'the conductor goes on', 'a run started while the flow ended')
+    if flow_finished(info):
         write_json(flow_file(flow), dict(info, state='active', reopened=t, updated=t))
         note(flow, 'the flow is open again', why)
 

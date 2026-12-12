@@ -160,6 +160,11 @@ def worktree_of(repo, branch):
     return None
 
 
+def os_path(path):
+    """path in the form of this system: Git lists C:/x on Windows, and a new worktree has C:\\x."""
+    return str(Path(path))
+
+
 def owner_key(branch):
     return f'branch.{branch}.autopilotflow'
 

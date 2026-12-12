@@ -12,14 +12,15 @@ from .patterns import ROUTER_SOURCES_MIN
 from .common import detect_host, die, emit, ROUTER, state_root, WRAPPER_VERSION
 from .findcli import find_cli
 from .ini import (cli_config_paths, ini_active, is_false, merged, redact, router_config_paths,
-                  runner_settings)
+                  runner_settings, PHASE_MODEL_KEYS)
 from .timing import autopilot_config_paths, load_policy, POLICY
 from .templates import OBSOLETE_SECTIONS
 from .docsconfig import claude_docs, doc_drift, parse_wrapper
 from .updates import (install_via, latest_versions, pending_updates, runner_version, skip_updates,
                       tool_info)
 from .capabilities import (codex_routed, review_capability, review_resume, router_catalog,
-                           runner_has_plan_review, sandbox_advice, spec_mode, spec_problems)
+                           runner_has_design, runner_has_plan_review, sandbox_advice,
+                           spec_mode, spec_problems)
 from .gate import repo_config_states, routes_through_router
 from .sessions import list_sessions
 from .layout import detect_layout
@@ -137,6 +138,19 @@ def tracked_state(repo, path):
     return 'untracked' if out.startswith('??') else 'modified'
 
 
+def source_of(key, glob, local):
+    """Where the value of a runner key comes from: `local`, `global` or `default`."""
+    return 'local' if key in local else 'global' if key in glob else 'default'
+
+
+def phase_sources(global_paths, local_paths):
+    """{key: source} of each phase model key that a config file sets. The caller gives the paths,
+    because `doctor` honors `--config-dir` and `config-summary` does not."""
+    glob, local = runner_settings(global_paths), runner_settings(local_paths)
+    return {key: source_of(key, glob, local) for key in PHASE_MODEL_KEYS
+            if key in glob or key in local}
+
+
 def cmd_config_summary(args):
     """Current repository setup, property by property, with where each value comes from."""
     repo = common.git_root()
@@ -147,8 +161,7 @@ def cmd_config_summary(args):
     eff = runner_settings(cpaths)
 
     def prop(key, default=None):
-        source = 'local' if key in local else 'global' if key in glob else 'default'
-        return {'value': eff.get(key, default), 'source': source}
+        return {'value': eff.get(key, default), 'source': source_of(key, glob, local)}
 
     executor = capabilities.executor_of(eff)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
@@ -171,7 +184,7 @@ def cmd_config_summary(args):
         'router': {'claude': ROUTER in eff.get('claude_command', ''),
                    'codex': bool(wrapper and wrapper['routes'])},
         'phases': {k: dict(prop(k), mode=spec_mode(eff.get(k)))
-                   for k in ('plan_model', 'task_model', 'review_model')},
+                   for k in PHASE_MODEL_KEYS},
         'codex_model': prop('codex_model'), 'codex_reasoning_effort': prop('codex_reasoning_effort'),
         'docs': {'claude_args': claude_docs(eff.get('claude_args')), 'wrapper': wrapper},
         'external_review': ('skipped (codex executor)' if executor == 'codex'
@@ -331,6 +344,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     The setup_incomplete lines become optional items, but for those that a required item says
     already: the covered lines, and the agent_lines when the `agent` item is open. item_names:
     {line: item name} for a line that has its own one. item_fixes: {line: fix} in the same way.
+    `epic` holds the item `epic_runner` of an old runner: it is no required or optional item, so
+    `ready` and `setup_case` ignore it.
     """
     rows = info['tool_check']['tools']
     required = gate.required_items(repo, cli_args=cli_args)
@@ -368,7 +383,8 @@ def setup_state(repo, cfg, info, covered, agent_lines, item_names, cli_args=(), 
     configured = (info['cli_config']['global_exists'] or info['cli_config']['local_exists']
                   or info['router_config']['global_exists'])
     problems = bool(info['setup_incomplete'] or drift or secrets or host_clis)
-    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required},
+    return {'setup_gate': {'required': required, 'optional': optional, 'ready': not required,
+                           'epic': gate.epic_items()},
             'setup_case': gate.setup_case(required, configured, problems)}
 
 
@@ -411,9 +427,10 @@ def cmd_doctor(args):
         'local_exists': bool(repo) and cpaths[1].exists(),
         'effective': {k: redact(k, cfg[k]) for k in (
             'claude_command', 'claude_args', 'executor', 'codex_command', 'plan_model',
-            'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
+            'design_model', 'task_model', 'review_model', 'codex_model', 'codex_reasoning_effort',
             'external_review_tool', 'wait_on_limit', 'idle_timeout', 'plans_dir') if k in cfg},
         'uses_router': ROUTER in cfg.get('claude_command', '') + cfg.get('codex_command', ''),
+        'phase_sources': phase_sources(cpaths[:1], cpaths[1:]),
     }
     executor = cfg.get('executor') or 'claude'
     info['cli_config']['executor'] = executor
@@ -457,6 +474,7 @@ def cmd_doctor(args):
     covered, agent_lines, item_names, item_fixes = set(), set(), {}, {}  # for setup_state
     if cli:
         info['cli']['plan_review'] = runner_has_plan_review(cli)
+        info['cli']['design'] = runner_has_design(cli)
         if info['cli']['plan_review'] is False:
             incomplete.append(f"{info['cli']['name']} {info['cli']['version']} has no plan review "
                               '(v1.7.0-windows.4 or newer): upgrade it with autopilot-setup')

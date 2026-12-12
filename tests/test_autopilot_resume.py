@@ -621,6 +621,36 @@ class ResumeRun(ResumeCase):
         self.assertEqual([d.name for d in self.new_sessions(ctx)], [newer])
 
 
+class ResumeDesign(ResumeCase):
+    """A lost design session: the resume starts the same --design or --design-review command."""
+
+    def lost(self, mode):
+        """A fixture of a plan session with mode design or design-review (no live runner)."""
+        ctx = self.case(kind='plan', orphan=False)
+        target, flag = (DESC, '--design') if mode == 'design' else (
+            'docs/designs/catalog.md', '--design-review')
+        argv = [ctx.runner, '--no-color', flag, target + (' Read AGENTS.md first.' if mode == 'design'
+                                                          else ''), '--wait=60s', '--codex']
+        meta = common.read_json(ctx.old / 'session.json')
+        common.write_json(ctx.old / 'session.json', dict(meta, target=target, argv=argv, mode=mode))
+        return ctx, argv
+
+    def check(self, mode):
+        ctx, argv = self.lost(mode)
+        out = self.resumed(ctx)
+        meta = common.read_json(Path(out['state_dir']) / 'session.json')
+        self.assertEqual((meta['kind'], meta['mode'], meta['argv'], meta['restore_from']),
+                         ('plan', mode, argv, OLD))
+        kill.wait_until(self, lambda: self.starts(ctx), what='the runner starts')
+        self.assertEqual(self.starts(ctx), [argv[1:]])  # the same --design text and flags
+
+    def test_a_lost_design_create_session_starts_the_same_command(self):
+        self.check('design')
+
+    def test_a_lost_design_review_session_starts_the_same_command(self):
+        self.check('design-review')
+
+
 class ResumeRefused(ResumeCase):
 
     def test_a_session_that_runs_must_be_stopped_first(self):
@@ -1024,6 +1054,13 @@ class ToolsUsed(kill.KillCase):
                     self.assertEqual(capabilities.tools_used(
                         {'executor': executor, 'repo': str(repo),
                          'argv': ['ralphex', '--no-color', self.plan, *argv]}), expected)
+            config.write_text('\n', encoding='utf-8')  # Codex reviews a ralphex run here
+            for executor, expected in (('claude', claude), (None, claude),
+                                       ('codex', ['codex'])):
+                with self.subTest(decide=executor):  # a decision model runs no review
+                    self.assertEqual(capabilities.tools_used(
+                        {'kind': 'decide', 'executor': executor, 'repo': str(repo),
+                         'argv': ['claude', '-p', 'job']}), expected)
             config.unlink()
             config.mkdir()  # a config that cannot be read sets nothing
             self.assertEqual(capabilities.tools_used({'repo': str(repo)}), both)

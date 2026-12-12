@@ -23,8 +23,21 @@ from test_autopilot_flows import DESIGN, DRIVER, FlowRepo, git  # noqa: E402
 from test_autopilot_steps import EPIC, FLAT, PLAN, EpicRepo  # noqa: E402
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import (  # noqa: E402
-    common, epicmerge, events, flows, journal, mirror, rebuild, sessions, steps,
-    supervisor, watch, worktree)
+    changes, common, conductrec, decide, epicmerge, events, flows, journal, mirror, rebuild, sessions,
+    steps, supervisor, watch, worktree)
+
+
+def rename_folder(folder, target):
+    """os.rename of a folder that a running driver reads: Windows refuses it while the driver has
+    a file in it open, so try again for a short time."""
+    end = time.monotonic() + 5
+    while True:
+        try:
+            return os.rename(folder, target)
+        except PermissionError:
+            if os.name != 'nt' or time.monotonic() > end:
+                raise
+            time.sleep(0.01)
 
 
 class MirrorRepo(FlowRepo):
@@ -42,6 +55,8 @@ class MirrorRepo(FlowRepo):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
         self.mirror = self.repo.resolve() / '.git' / mirror.MIRROR_DIR
+        # no conductor: the tests read the mirror only (a repository file `on` wins over it)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def lose_state(self):
         self.assertIn(self.fence, self.state.resolve().parents)  # the test's own folder
@@ -90,6 +105,64 @@ class WhatIsMirrored(MirrorRepo):
         # the files written before session.json come with it
         self.assertEqual(self.files(msession), ['decisions.jsonl', 'session.json', 'state.json'])
         self.assertEqual(self.texts(msession), ['before session.json'])
+
+    def test_the_folders_of_a_decision_model_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow / 'decisions' / 'd1'
+        result = folder / 'out' / 'result.json'
+        common.atomic_write(folder / 'job.md', b'# Decision job\r\n')
+        common.write_json(folder / 'decision.json', {'id': 'd1', 'state': 'running'})
+        result.parent.mkdir()
+        # the model writes the result with its own tools: no state hook, so no mirror copy yet
+        result.write_text('{"outcome": "gave-up", "summary": "no"}', encoding='utf-8')
+        self.assertFalse((self.mirror / 'flows' / flow / 'decisions/d1/out/result.json').exists())
+        self.assertEqual(decide.read_result({'flow': flow, 'id': 'd1'})[1], None)  # copies it
+        common.write_json(folder / 'decision.lock', {'pid': 1})
+        common.write_json(folder.parent / 'ids.lock', {'pid': 1})
+        mflow = self.mirror / 'flows' / flow
+        wanted = ['decisions/d1/decision.json', 'decisions/d1/job.md',
+                  'decisions/d1/out/result.json']
+        self.assertEqual([p for p in self.files(mflow) if p.startswith('decisions/')], wanted)
+        self.assertEqual((mflow / 'decisions/d1/job.md').read_bytes(), b'# Decision job\r\n')
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['decision.json', 'job.md', 'out/result.json'])
+        self.assertEqual(common.read_json(result), {'outcome': 'gave-up', 'summary': 'no'})
+        common.on_removed(result)  # the retry of a decision removes it
+        result.unlink()
+        self.assertFalse((mflow / 'decisions/d1/out/result.json').exists())
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['decision.json', 'job.md'])
+        self.assertEqual((folder / 'job.md').read_bytes(), b'# Decision job\r\n')
+        self.assertEqual(common.read_json(folder / 'decision.json'),
+                         {'id': 'd1', 'state': 'running'})
+
+    def test_the_plan_copies_of_a_change_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder = self.state / 'flows' / flow / 'changes' / 'c1'
+        for sid in ('1', '2'):
+            common.atomic_write(folder / f'{sid}.md', b'# Plan\r\n')
+        mfolder = self.mirror / 'flows' / flow / 'changes' / 'c1'
+        self.assertEqual(self.files(mfolder), ['1.md', '2.md'])
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual(self.files(folder), ['1.md', '2.md'])
+        self.assertEqual((folder / '1.md').read_bytes(), b'# Plan\r\n')
+
+    def test_the_texts_for_the_user_are_mirrored_and_restored(self):
+        flow = self.new_flow()
+        folder, texts = self.state / 'flows' / flow, {
+            'epic-explain.md': '# an epic\n', 'plan-explain-1.md': '# round 1\n',
+            'plan-explain-12.md': '# round 12\n', 'pr-body.md': 'a body\n'}
+        for name, text in texts.items():
+            common.atomic_write(folder / name, text)
+        common.atomic_write(folder / 'plan-explain-x.md', 'no round')
+        self.assertFalse((self.mirror / 'flows' / flow / 'plan-explain-x.md').exists())
+        self.lose_state()
+        self.ap('flow', 'status', '--flow', flow)
+        self.assertEqual({name: (folder / name).read_text(encoding='utf-8') for name in texts},
+                         texts)
 
     def test_a_new_short_log_never_replaces_the_long_mirror_log(self):
         flow = self.new_flow()
@@ -188,6 +261,33 @@ class Restore(MirrorRepo):
         self.lose_state()
         self.ap('flow', 'status', '--flow', flow)
         self.assertEqual(common.read_json(self.state / 'flows' / flow / 'wake.json'), record)
+
+    def test_a_restore_brings_the_conductor_record_back(self):
+        flow = self.new_flow()
+        conductrec.update(flow, stage='design', design_session='s1', handled={'1:ab': 'd-1'})
+        record = conductrec.read(flow)
+        self.assertTrue((self.mirror / 'flows' / flow / conductrec.RECORD).is_file())
+        self.assertFalse((self.mirror / 'flows' / flow / conductrec.LOCK).exists())
+        self.lose_state()
+        self.assertEqual(conductrec.read(flow), record)  # the read restores the lost folder
+        self.assertEqual(self.flow_json(flow)['flow'], flow)
+
+    def test_a_restore_brings_the_change_requests_back(self):
+        flow = self.new_flow()  # first: with the key on, a new SIMPLE flow starts a conductor
+        (self.repo / '.autopilot').mkdir(exist_ok=True)
+        (self.repo / '.autopilot/config').write_text('driver_steps = on\n', encoding='utf-8')
+        with flows.edit_flow(flow) as info:
+            info.update(kind='complex', steps={'1': {'state': 'queued'}})
+        conductrec.update(flow, stage='stories')
+        added = self.ap('change', 'add', '--flow', flow, '--text', 'one more column')
+        changes.mark(flow, added['id'], 'applied', '1', task=2)
+        record = changes.lines(flow)
+        self.assertEqual(common.read_jsonl(self.mirror / 'flows' / flow / changes.RECORD), record)
+        self.assertFalse((self.mirror / 'flows' / flow / changes.LOCK).exists())
+        self.lose_state()
+        self.assertEqual(changes.lines(flow), record)  # the read restores the lost folder
+        found = self.ap('change', 'show', added['change'])
+        self.assertEqual((found['text'], found['state']), ('one more column', 'applied'))
 
     def test_flow_rebuild_takes_the_mirror_when_it_can(self):
         flow, _, before = self.lost_flow()
@@ -318,7 +418,7 @@ class Restore(MirrorRepo):
         time.sleep(0.5)
         self.assertIn(self.fence, self.state.resolve().parents)  # the test's own folder
         trash = self.fence / 'trash'
-        os.rename(self.state, trash)
+        rename_folder(self.state, trash)
         shutil.rmtree(trash)
         if then:
             then()
@@ -524,6 +624,8 @@ class LiveLoss(unittest.TestCase):
                         GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.com',
                         GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.com')
         self.addCleanup(self.gate.touch)  # no fake runner stays behind a failed test
+        # the test runs the session of the flow itself: no conductor
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
         (self.repo / 'p.md').write_text('# Plan\n### Task 1: one\n- [ ] a\n', encoding='utf-8')
         for args in (['add', '-A'], ['commit', '-qm', 'init']):
             subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True)
@@ -554,7 +656,7 @@ class LiveLoss(unittest.TestCase):
         """Move the folder away in one step, then delete it: the supervisor writes meanwhile."""
         self.assertIn(self.fence, folder.resolve().parents)  # the test's own folder
         trash = self.fence / f'trash-{folder.name}'
-        os.rename(folder, trash)
+        rename_folder(folder, trash)
         shutil.rmtree(trash)
 
     def finish(self, sid):

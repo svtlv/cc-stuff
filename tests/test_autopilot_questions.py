@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,9 +22,10 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    answers, backlog, cli, common, delivery, design, flows, flowwatch, hooks, qshow, questions,
-    supervisor, timing, watch)
+    answers, backlog, cli, common, delivery, design, flowdone, flows, flowwatch, hooks, qshow,
+    questions, supervisor, timing, watch)
 from autopilot_driver.supervisor import prompts  # noqa: E402
+import autopilot_ready  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -96,6 +98,75 @@ class Queue(FlowRepo):
     def inbox(sdir):
         return [json.loads(p.read_text(encoding='utf-8'))
                 for p in sorted((sdir / 'inbox').glob('*.json'))]
+
+
+class DoneFlow(Queue):
+    """A done flow shows no open question: a command that died after it saved `done` left one."""
+
+    def test_the_queue_cancels_what_a_dead_command_left_open(self):
+        qid = self.add()['qid']
+        with flows.edit_flow(self.flow) as info:
+            info['state'] = flows.DONE
+        listed = questions.list_questions(self.flow)
+        self.assertEqual([q['state'] for q in listed['questions']], ['cancelled'])
+        self.assertEqual(self.get(qid)['stale_reason'], 'the flow is done')
+        with self.assertRaises(questions.QuestionError):
+            questions.answer(qid, choice=1)
+
+    def test_a_flow_that_opens_again_does_not_bring_the_old_question_back(self):
+        for opens in ('question', 'runner'):
+            with self.subTest(opens):
+                old = self.add()['qid']
+                with flows.edit_flow(self.flow) as info:  # the command dies after this write
+                    self.assertIsNone(flowdone.close(info, 'the publish ended'))
+                if opens == 'runner':
+                    flowdone.reopen(self.flow)
+                new = self.add('Which name?')
+                self.assertEqual(flows.load_flow(self.flow)['state'], 'active')
+                self.assertEqual((self.get(old)['state'], self.get(new['qid'])['state']),
+                                 ('cancelled', 'open'))
+                self.assertTrue(self.get(new['qid'])['head'])
+                questions.cancel(self.flow, 'the end of this case')
+
+    def test_a_question_that_is_saved_while_the_flow_ends_and_opens_again_is_cancelled(self):
+        real = questions.load_policy
+
+        def ends():  # `add` read the active flow, and it did not save its question yet
+            with flows.edit_flow(self.flow) as info:
+                self.assertIsNone(flowdone.close(info, 'the publish ended'))
+            flowdone.reopen(self.flow)
+            return real()
+        with mock.patch.object(questions, 'load_policy', ends):
+            old = self.add()['qid']
+        new = self.add('Which name?')['qid']
+        self.assertEqual((self.get(old)['state'], self.get(new)['state']), ('cancelled', 'open'))
+
+    def test_an_answer_that_a_kill_stopped_does_not_bring_a_cancelled_question_back(self):
+        for swept in (False, True):  # True: a queue call came while the flow was done
+            with self.subTest(swept=swept):
+                old = self.add()['qid']
+                with mock.patch.object(delivery, 'save_answer', side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    questions.answer(old, choice=1)
+                ops = common.flow_dir(self.flow) / 'ops'
+                self.assertTrue((ops / f'answer-{old}.json').exists())
+                with flows.edit_flow(self.flow) as info:
+                    self.assertIsNone(flowdone.close(info, 'the publish ended'))
+                if swept:
+                    self.assertEqual(self.get(old)['state'], 'cancelled')
+                flowdone.reopen(self.flow)
+                self.assertEqual(self.get(old)['state'], 'cancelled')
+                self.assertEqual(self.get(old)['state'], 'cancelled')  # also on the next call
+                self.assertFalse((ops / f'answer-{old}.json').exists())
+
+    def test_the_end_of_the_flow_keeps_a_question_of_a_run_that_opened_it_again(self):
+        old = self.add()['qid']
+        with flows.edit_flow(self.flow) as info:
+            flowdone.close(info, 'the publish ended')
+        flowdone.reopen(self.flow)
+        new = self.add('Which name?')['qid']
+        questions.cancel(self.flow)  # the process that ended the flow comes late
+        self.assertEqual((self.get(old)['state'], self.get(new)['state']), ('cancelled', 'open'))
 
 
 class FifoAndTimers(Queue):
@@ -277,6 +348,19 @@ class Kinds(Queue):
         self.assertEqual(questions.answer(free['qid'], text='kv', by='user')['answer']['summary'],
                          'kv')
 
+    def test_a_choice_by_its_number_keeps_the_text_that_comes_with_it(self):
+        choice = self.add('Implement the plan now?', options=['Implement', 'Revise the plan'])
+        with self.assertRaisesRegex(questions.QuestionError, 'choice must be 1-2'):
+            questions.answer(choice['qid'], choice=3, text='drop task 3')
+        for _ in range(2):  # the same command again reports the answer
+            got = questions.answer(choice['qid'], choice=2, text='drop\ntask 3')['answer']
+            self.assertEqual((got['choice'], got['summary'], got['text']),
+                             (2, 'Revise the plan', 'drop task 3'))
+        plain = self.add('Which store?')
+        for flags in ({'choice': 2}, {'text': 'Files'}):  # no text of its own
+            self.assertIsNone(questions.resolve(
+                {'kind': 'choice', 'options': plain['options']}, **flags)['text'])
+
     def test_bad_recommendations_and_inputs_are_refused(self):
         cases = [
             ({'recommend': 5}, 'bad recommendation: choice must be 1-2'),
@@ -399,6 +483,28 @@ class SessionQuestions(Queue):
                                **dict({'recommend': None}, **rec))['qid']
                 self.assertTrue(questions.answer(qid, by='user', **flags)['sent'])
                 self.assertEqual(self.inbox(sdir)[0]['send'], send)
+
+    def test_a_design_draft_question_takes_its_format_problems_as_the_details_file(self):
+        draft, edited = self.write('draft.md', 'x\n'), self.write('draft-edited.md', 'x\n')
+        problems = self.write('draft-problems.md', '- Story 2 names no files\n')
+        prompt = {'id': 3, 'kind': 'draft', 'question': 'Review the design draft',
+                  'draft_file': str(draft), 'edited_file': str(edited),
+                  'problems_file': str(problems)}
+
+        def add(**kw):
+            sdir = self.session(dict(prompt))
+            return self.add('Accept the epic?', options=None, session=sdir.name, prompt=3,
+                            decision='design', **kw)
+
+        self.assertEqual(add()['details_file'], str(problems.resolve()))
+        # an explicit --details-file wins
+        mine = self.write('why.md', '# Why\n')
+        self.assertEqual(add(details_file=str(mine))['details_file'], str(mine.resolve()))
+        # a problems file that is gone (a lost state folder) is no error: no details
+        problems.unlink()
+        self.assertIsNone(add()['details_file'])
+        # a question without a session has no problems file
+        self.assertIsNone(self.add()['details_file'])
 
 
 OTHERS = ['SQLite', 'Files', common.OTHER]
@@ -576,6 +682,127 @@ class OneAnswerRule(AnswerCommands):
     def test_both_commands_have_words_for_each_kind(self):
         for words in (answers.PROMPT_WORDS, questions.QUEUE_WORDS):
             self.assertEqual(sorted(words), sorted(questions.KINDS + ('text', 'revise')))
+
+
+class MissingTextFile(AnswerCommands):
+    """A missing or unreadable --text-file gives one JSON error line and exit code 1, and sends
+    nothing."""
+
+    def check(self, sdir, qid, code_out, path):
+        code, out = code_out
+        self.assertEqual(code, 1)
+        self.assertEqual(list(out), ['error'])
+        self.assertIn(str(path), out['error'])
+        self.assertIn('--text-file', out['error'])
+        self.assertEqual(self.inbox(sdir), [])
+        self.assertFalse((sdir / 'answered.json').exists())
+        self.assertFalse((sdir / 'recommend.json').exists())
+        self.assertEqual(self.get(qid)['state'], 'open')
+
+    def test_the_three_commands_refuse_a_missing_file(self):
+        gone = Path(self.tmp.name) / 'gone.txt'
+        sdir, qid = self.queued('text', None)
+        self.check(sdir, qid, self.command('answer', sdir.name, '--text-file', str(gone),
+                                           '--by', 'user'), gone)
+        self.check(sdir, qid, self.command('recommend', sdir.name, '--text-file', str(gone),
+                                           '--reason', 'r'), gone)
+        self.check(sdir, qid, self.ask(qid, ['--text-file', str(gone)]), gone)
+
+    def test_a_directory_and_a_file_that_is_not_utf8_are_refused(self):
+        sdir, qid = self.queued('text', None)
+        folder = Path(self.tmp.name) / 'a-folder'
+        folder.mkdir()
+        binary = Path(self.tmp.name) / 'binary.txt'
+        binary.write_bytes(b'\xff\xfe\x00bad')
+        for path in (folder, binary):
+            with self.subTest(path=path.name):
+                self.check(sdir, qid, self.command('answer', sdir.name, '--text-file', str(path),
+                                                   '--by', 'user'), path)
+                self.check(sdir, qid, self.ask(qid, ['--text-file', str(path)]), path)
+
+    def test_a_readable_file_is_still_the_text_of_the_answer(self):
+        sdir = self.prompt('text', None)
+        path = self.write('feedback.txt', 'shorter\n')
+        code, out = self.command('answer', sdir.name, '--text-file', str(path), '--by', 'user')
+        self.assertEqual((code, out['answered']), (0, 'shorter'))
+        self.assertEqual(self.inbox(sdir)[0]['send'], 'shorter\n')
+
+
+class HeldExtend(AnswerCommands):
+    """`extend SESSION` on a prompt that a queue question holds moves the timer of the question."""
+
+    def extend(self, sdir, *flags):
+        return self.command('extend', sdir.name, *flags)
+
+    def raw(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+    def extends(self, sdir):
+        return [m for m in self.inbox(sdir) if 'extend' in m]
+
+    def test_the_timer_of_the_question_moves_and_the_log_has_a_note(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 0)
+        self.assertEqual(out['qid'], qid)
+        self.assertEqual(self.raw(qid)['extended_s'], 3600)
+        self.assertEqual(self.extends(sdir), [])
+        self.assertIn('more time to answer: 1h', [e.get('text') for e in self.flow_log()])
+
+    def test_never_sets_never_on_the_question(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, _ = self.extend(sdir, '--never')
+        self.assertEqual(code, 0)
+        self.assertTrue(self.raw(qid)['never'])
+        self.assertEqual(self.extends(sdir), [])
+
+    def test_an_answered_question_refuses_with_the_question_extend_error(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        questions.answer(qid, choice=1, by='user')
+        before = self.inbox(sdir)
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 1)
+        self.assertEqual(list(out), ['error'])
+        self.assertIn(f'question {qid} is answered', out['error'])
+        self.assertEqual(self.inbox(sdir), before)
+        self.assertEqual(self.extends(sdir), [])
+
+    def test_the_prompt_id_moves_the_timer_and_a_wrong_id_is_refused(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, _ = self.extend(sdir, '--by', '10m', '--prompt', '3')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.raw(qid)['extended_s'], 600)
+        code, out = self.extend(sdir, '--by', '20m', '--prompt', '9')
+        self.assertEqual(code, 1)
+        self.assertIn('prompt 9 is closed', out['error'])
+        self.assertEqual(self.raw(qid)['extended_s'], 600)
+
+    def test_a_shown_question_gets_a_new_deadline_from_now(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        questions.shown(qid)
+        code, _ = self.extend(sdir, '--by', '1h')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.raw(qid)['deadline'], self.clock + 3600)
+
+    def test_a_bad_duration_is_refused_and_changes_nothing(self):
+        sdir, qid = self.queued('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', 'soon')
+        self.assertEqual((code, list(out)), (1, ['error']))
+        self.assertIsNone(self.raw(qid)['extended_s'])
+        self.assertEqual(self.extends(sdir), [])
+
+    def test_an_unheld_prompt_still_gets_the_inbox_message(self):
+        sdir = self.prompt('choice', ['SQLite', 'Files'])
+        code, out = self.extend(sdir, '--by', '1h')
+        self.assertEqual((code, out['auto_answer_in_s']), (0, 3600))
+        self.assertEqual([m['extend'] for m in self.extends(sdir)], [3600])
+
+    def test_a_session_without_a_flow_gets_the_inbox_message(self):
+        sdir = self.prompt('choice', ['SQLite', 'Files'])
+        common.write_json(sdir / 'session.json', {'kind': 'run', 'queue_prompts': True})
+        code, _ = self.extend(sdir, '--by', '5m')
+        self.assertEqual(code, 0)
+        self.assertEqual([m['extend'] for m in self.extends(sdir)], [300])
 
 
 class ClosedPrompts(AnswerCommands):
@@ -1011,6 +1238,17 @@ class PlainForm(Queue):
                 self.assertEqual(questions.qshow.waiting_label(label), text)
         self.assertEqual(questions.qshow.waiting_label('story-3', 'Story 3: Users'),
                          'The story 3 worker waits for this answer (Story 3: Users)')
+
+    def test_a_question_of_the_conductor_or_a_decision_model_names_no_worker(self):
+        # Story 14: the conductor asks as `driver`, a decision model as `decision-<ref>`
+        for sender in ('driver', 'decision-flow-1.d3', 'decision-20261211-0900-x.d12'):
+            with self.subTest(sender=sender):
+                label = questions.qshow.waiting_label(sender)
+                self.assertEqual(label, 'The flow waits for this answer')
+                self.assertNotIn('orker', label)
+        self.assertEqual(questions.qshow.waiting_label('driver', 'Story 3: Users'),
+                         'The flow waits for this answer (Story 3: Users)')
+        self.assertEqual(questions.qshow.waiting_label('decisionmaker'), 'Worker decisionmaker waits')
 
     def test_the_form_of_a_runner_prompt_for_a_standalone_reminder(self):
         prompt = {'id': 4, 'kind': 'choice', 'question': 'Pick a store',
@@ -1761,6 +1999,18 @@ class SafetyDeadline(Queue):
         sup.save()
         self.assertEqual(self.report(sdir)['auto_answer_in_s'], 600)
 
+    def test_a_held_prompt_that_needs_input_reads_the_queue_not_still_needs_input(self):
+        sdir, sup = self.worker({'kind': 'text', 'prompt': 'Name the table'})
+        self.assertEqual(self.check(sup, 1800), [])
+        self.assertTrue(sup.state['waiting']['needs_input'])
+        sup.save()
+        self.assertIn('still needs input', watch.next_text(self.report(sdir), sdir))
+        self.add('Name?', options=None, recommend=None, recommend_text='users',
+                 session=sdir.name, prompt=sup.state['waiting']['id'], decision='text')
+        shown = watch.next_text(self.report(sdir), sdir)
+        self.assertIn('· in the question queue: its head timer decides', shown)
+        self.assertNotIn('still needs input', shown)
+
     def test_runtime_never_gives_no_safety_deadline(self):
         with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_TIMEOUTS': 'runtime=never'}):
             policy = timing.load_policy()
@@ -1855,6 +2105,8 @@ class QueueWithRunner(unittest.TestCase):
     def setUp(self):
         test_autopilot.AutopilotDriver.setUp(self)
         self.env['AUTOPILOT_TIMEOUTS'] = ''  # the asserted times are the built-in ones
+        # a chat worker relays the prompts of the plan session: the old worker path
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     drive = test_autopilot.AutopilotDriver.drive
     wait = test_autopilot.AutopilotDriver.wait

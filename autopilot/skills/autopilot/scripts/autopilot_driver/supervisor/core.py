@@ -9,13 +9,16 @@ import threading
 import time
 from pathlib import Path
 
-from .. import common, hostenv, loginwait, netwait, resumematch
-from ..patterns import CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FATAL_RE, STRONG_LIMIT_RE
+from .. import common, decidelaunch, hostenv, loginwait, netwait, resumematch
+from ..patterns import (
+    CLAUDE_DOWN_RE, CODEX_DOWN_RE, ERROR_RE, EXIT_RE, FAILED_FOOTER_RE, FATAL_RE, STRONG_LIMIT_RE,
+    WARNING_HOLD_S)
 from ..common import (
     append_jsonl, clean_line, command_kwargs, log_decision, now, PROGRESS_S, read_json,
     write_json)
 from ..ini import cli_config_paths, is_true, runner_settings
-from ..capabilities import codex_fallback_args, codex_fallback_blocker, review_capability
+from ..capabilities import (codex_fallback_args, codex_fallback_blocker, review_capability,
+                            runner_has_design)
 from ..place import plan_branch
 from ..events import model_setup
 from ..flows import launch_problem
@@ -51,6 +54,7 @@ class SupervisorCore(RestoreMixin):
         self.lock = threading.Lock()
         self.state_lock = threading.RLock()
         self.buf = ''           # output of the current attempt
+        self.scanned_lines = 0  # lines of buf that the reader scanned (detect_prompt)
         self.consumed = 0       # buffer length when the last prompt was answered
         self.two_lines = False  # the last answer had a second line, for a prompt after that one
         self.last_output = now()
@@ -70,6 +74,10 @@ class SupervisorCore(RestoreMixin):
         self.log = open(self.sdir / 'output.log', 'a', encoding='utf-8')
         # milestones: one event per step start (with its model), task done and commit
         self.sel_lines = None   # lines of a selection JSON printed under its own header
+        self.prev_raw = None    # the last timestamped line, without its timestamp (wrap rule)
+        self.columns = None     # COLUMNS of the runner's environment: it sets the wrap width
+        self.warn_pending = None  # (text, time) of a router warning that waits for its reason
+        self.warn_lock = threading.Lock()  # the reader and the attempt loop both flush it
         self.step = None        # the section running now, announced once its model is known
         self.plan_path = None   # the plan file progress is read from (worktree copy or repo)
         self.plan_tasks = []    # [(title, done, total)] from the last progress read
@@ -79,6 +87,8 @@ class SupervisorCore(RestoreMixin):
         self.head_where = None  # the checkout self.head belongs to
         self.stalled = False
         self.findings = None    # plan review findings being read, None outside that block
+        self.problems, self.problems_back = None, False  # scan_draft_problems
+        self.epic_problems = None  # scan_epic_problems: None outside its list
         self.state.setdefault('task_log', {})
         self.router_mark = None  # (agrouter.log path, size) when a codex step started
         self.limit_tail = 0     # wrapped lines a limit diagnostic may still have
@@ -88,7 +98,7 @@ class SupervisorCore(RestoreMixin):
         self.limit_kept = bool(self.restored and self.state.get('limit'))
         try:
             self.setup = model_setup(self.meta['repo'], self.meta.get('cli_args'),
-                                     self.meta.get('executor'))
+                                     self.meta.get('executor'), self.meta.get('mode'))
         except Exception:  # never let the model-source label stop a run
             self.setup = None
 
@@ -235,6 +245,7 @@ class SupervisorCore(RestoreMixin):
         env = self.runner_env()
         env['VISUAL'] = env['EDITOR'] = 'autopilot-editor'
         env['NO_COLOR'] = '1'
+        self.columns = env.get('COLUMNS')
         env['PYTHONUTF8'] = '1'
         env['AUTOPILOT_PYTHON'] = sys.executable
         kwargs = {} if common.WINDOWS else {'start_new_session': True}
@@ -320,7 +331,9 @@ class SupervisorCore(RestoreMixin):
         self.kill_child()
 
     def attempt(self):
-        self.state['attempt'] += 1
+        with self.state_lock:  # read_line counts only the lines of the current attempt
+            self.state['attempt'] += 1
+            self.scanned_lines = 0
         with self.lock:
             self.buf, self.consumed, self.two_lines = '', 0, False
         # a prompt of the previous process is gone with it: never answer it into the new one
@@ -349,6 +362,7 @@ class SupervisorCore(RestoreMixin):
             if self.check_loss():
                 break
             self.process_inbox()
+            self.flush_warning(after=WARNING_HOLD_S)  # a quiet runner after a warning
             if self.switching:  # the runner stops: no prompt, no answer and no wake line of it
                 time.sleep(0.2)
                 continue
@@ -378,7 +392,7 @@ class SupervisorCore(RestoreMixin):
         with self.lock:
             lines = [clean_line(l) for l in self.buf.splitlines()[-80:]]
         lines = [l for l in lines if l]
-        failed = next((l for l in reversed(lines) if l.startswith('Failed:')), None)
+        failed = next((l for l in reversed(lines) if FAILED_FOOTER_RE.match(l)), None)
         err = failed or next((l for l in reversed(lines) if ERROR_RE.search(l)), None) \
             or next((l for l in reversed(lines) if EXIT_RE.search(l)), None)
         err = err or (lines[-1] if lines else 'exited without output')
@@ -418,6 +432,8 @@ class SupervisorCore(RestoreMixin):
                          text='did not start the runner', reason=problem)
             self.event('stopped', reason=problem)
             return
+        if decidelaunch.is_decide(self.meta):
+            return self.run_decide()  # one attempt of a decision model (supervisor/decision.py)
         self.report_restored()
         if not self.wait_restored_limit() or not self.wait_restored_login() \
                 or not self.wait_restored_network():
@@ -427,6 +443,10 @@ class SupervisorCore(RestoreMixin):
         while True:
             if self.check_loss(force=True):
                 return  # a loss that ended the run: it is reported, and nothing starts
+            if self.take_stop():  # no runner starts after a stop that waits in the inbox
+                self.state['status'] = 'stopped'
+                self.report_stop(self.state.get('stopped_after'))
+                return
             rc = self.attempt()
             if self.lost:
                 return
@@ -451,7 +471,8 @@ class SupervisorCore(RestoreMixin):
             if rc == 0:
                 self.state['status'] = 'done'
                 self.state['waiting'] = None
-                self.event('done', plan_file=self.state.get('plan_file'))
+                self.event('done', plan_file=self.state.get('plan_file'),
+                           epic_file=self.state.get('epic_file'))
                 return
             if self.restart_now:
                 self.restart_now = False
@@ -486,7 +507,8 @@ class SupervisorCore(RestoreMixin):
                 codex = review_capability(self.meta['repo'], cfg)['codex_executor']
                 blocker = codex_fallback_blocker(self.meta['repo'], cfg, self.meta['argv'])
                 if codex['usable'] and not blocker:
-                    argv = codex_fallback_args(self.meta['argv'])
+                    argv = codex_fallback_args(self.meta['argv'],
+                                               runner_has_design(self.meta['argv'][0]) is not False)
                     executor, command = runner_of(self.meta['repo'], argv)
                     changed = resumematch.executor_change(self.meta, executor, command)
                     # all three: the next resume compares this command, not the Claude one

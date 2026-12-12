@@ -558,6 +558,27 @@ class RecipeConfigs(RunnerVersion):
         self.assertEqual(self.report()['cli_config']['executor'], 'codex')
         self.check()
 
+    def test_both_recipes_route_design_model(self):
+        # the recipe row `:` adds no pin: check() expects no note, and doctor shows no problem
+        for executor in ('Claude', 'Codex'):
+            with self.subTest(executor=executor):
+                values = recipe(executor, claude=self.routed_claude())
+                self.assertEqual(values['design_model'], ':')
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(recipe('Codex', claude=self.routed_claude()))
+        cli_config = self.report()['cli_config']
+        self.assertEqual(cli_config['effective']['design_model'], ':')
+        self.assertEqual(cli_config['spec_problems'], [])
+        self.check()
+
+    def test_the_claude_recipe_writes_design_model(self):
+        self.done('config-init', '--tool', 'ralphex')
+        self.write_recipe(self.routed_claude())
+        cli_config = self.report()['cli_config']
+        self.assertEqual(cli_config['effective']['design_model'], ':')
+        self.assertEqual(cli_config['spec_problems'], [])
+        self.check()
+
     def direct_recipe(self, executor):
         block = part('references/repo-config.md', 'No Router').split('```')[1]
         for line in block.splitlines():
@@ -565,7 +586,9 @@ class RecipeConfigs(RunnerVersion):
                 self.done(*shlex.split(line)[1:])
         values = recipe(executor, claude=self.routed_claude())
         self.write_recipe({key: values[key] for key in DIRECT_ALSO[executor]})
-        self.check(pinned=resumematch.PHASE_KEYS)  # fixed models: a note for each, no warning
+        # fixed models: a note for each key that the direct recipe pins (it writes no design_model:
+        # without a pin the key falls back to plan_model), no warning
+        self.check(pinned=[k for k in resumematch.PHASE_KEYS if k != 'design_model'])
 
     def test_no_router_with_claude(self):
         self.direct_recipe('Claude')
@@ -894,6 +917,25 @@ class WhatAStartCompares(unittest.TestCase):
             before = resumematch.session_before(entries, 'run', repo, 'add caching')
             self.assertEqual(before['created'], 3)
             self.assertIsNone(resumematch.session_before(entries, 'review', repo, 'add caching'))
+
+    def test_the_session_before_keeps_the_modes_apart(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo, entries = str(ROOT), []
+        for name, mode, created in (('plain', None, 1), ('review', 'review', 2),
+                                    ('design', 'design', 3), ('check', 'design-review', 4)):
+            sdir = Path(tmp.name) / 'sessions' / name
+            sdir.mkdir(parents=True)
+            (sdir / 'session.json').write_text(json.dumps(
+                {'repo': repo, 'target': 'add caching', 'created': created,
+                 **({'mode': mode} if mode else {})}), encoding='utf-8')
+            entries.append({'session': name, 'kind': 'plan', 'status': 'stopped'})
+        with unittest.mock.patch.dict(os.environ, {'AUTOPILOT_STATE_DIR': tmp.name}):
+            for mode, name in ((None, 'plain'), ('review', 'review'), ('design', 'design'),
+                               ('design-review', 'check')):
+                before = resumematch.session_before(entries, 'plan', repo, 'add caching', mode)
+                self.assertEqual(before['created'], {'plain': 1, 'review': 2, 'design': 3,
+                                                     'check': 4}[name], mode)
 
     def test_the_text_of_a_plan_description_stays_as_it_is(self):
         for text in ('add caching', 'add caching ' + 'x' * 5000, None):

@@ -1,7 +1,7 @@
 # Backlog Items
 
 A backlog item records a real problem that the current work does not fix:
-a side finding of a worker, a review finding that is out of scope, or a
+a side finding of a story, a review finding that is out of scope, or a
 risk found during a run. One file holds one item.
 
 ## The File

@@ -7,12 +7,12 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import common
-from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
+from . import common, decidelaunch
+from .patterns import (CLAUDE_FAMILY, CODEX_FAMILY, DESIGN_MIN, PLAN_REVIEW_MIN, REVIEW_EXTERNAL,
                        REVIEW_RESUME_MIN, REVIEW_SAME, REVIEW_SKIP)
 from .common import emit, ROUTER
 from .ini import (cli_config_paths, config_lines, ini_active, is_false, merged, read_config,
-                  redact, router_config_paths, runner_settings, unquote)
+                  redact, router_config_paths, runner_settings, unquote, PHASE_MODEL_KEYS)
 from .docsconfig import parse_wrapper
 from .updates import runner_version, tool_info
 from .resumematch import session_resume
@@ -311,10 +311,10 @@ def executor_state(repo, cfg, name, checked, fallback=False, cli_args=(), env=No
     return (False, problem) if problem else command_state(repo, cfg, name, checked, env)
 
 
-def codex_fallback_args(cli_args):
-    """Clear Claude phase selections for this run, including explicit phase flags."""
+def codex_fallback_args(cli_args, design=True):
+    """Clear Claude phase selections; design is false for a runner without --design-model."""
     result, skip = [], False
-    flags = ('--plan-model', '--task-model', '--review-model')
+    flags = ('--plan-model', '--design-model', '--task-model', '--review-model')
     for arg in cli_args:
         if skip:
             skip = False
@@ -324,11 +324,11 @@ def codex_fallback_args(cli_args):
             continue
         else:
             result.append(arg)
-    return result + ['--codex', '--plan-model=:', '--task-model=:', '--review-model=:']
+    return result + ['--codex'] + [f + '=:' for f in flags if design or f != flags[1]]
 
 
-def plan_review_pick(executor, offered, external_tool='codex', revised=0):
-    """The answer to the runner's "Review the plan before implementation?" when nobody replies.
+def plan_review_pick(executor, offered, external_tool='codex', revised=0, what='plans'):
+    """The answer to the runner's plan (or design, what='designs') review pick on no reply.
 
     The runner asks the question itself (External reviewer, Same agent, Skip review) and
     autopilot relays it; this recommendation only keeps an unattended flow moving, and the
@@ -346,7 +346,7 @@ def plan_review_pick(executor, offered, external_tool='codex', revised=0):
         return {'options': options, 'recommended': option, 'recommended_why': why}
 
     if revised:
-        return result(REVIEW_SKIP, 'one review round already revised the plan')
+        return result(REVIEW_SKIP, f'one review round already revised the {what[:-1]}')
     want = REVIEW_EXTERNAL
     names = {REVIEW_EXTERNAL: f'the external review tool ({external_tool})',
              REVIEW_SAME: f'the same agent ({executor}, read-only)'}
@@ -354,7 +354,7 @@ def plan_review_pick(executor, offered, external_tool='codex', revised=0):
         ok, why = offered.get(option, (False, 'not offered'))
         if ok:
             if option == want:
-                return result(option, f'{names[option]} reviews plans here')
+                return result(option, f'{names[option]} reviews {what} here')
             reason = offered.get(want, (False, 'not offered'))[1] or 'not offered'
             return result(option, f'{want} is not usable ({reason}); {names[option]} reviews instead')
     return result(REVIEW_SKIP, 'no reviewer is usable: ' + '; '.join(
@@ -367,6 +367,20 @@ def runner_has_plan_review(cli):
         return os.environ['AUTOPILOT_PLAN_REVIEW'] == '1'
     version = runner_version(tool_info(cli)['version'] if cli else None)
     return None if version is None else version >= PLAN_REVIEW_MIN
+
+
+def design_supported(version_text):
+    """True, False (an older runner) or None (unknown); AUTOPILOT_DESIGN=0|1 wins."""
+    if os.environ.get('AUTOPILOT_DESIGN') in ('0', '1'):
+        return os.environ['AUTOPILOT_DESIGN'] == '1'
+    version = runner_version(version_text)
+    return None if version is None else version >= DESIGN_MIN
+
+
+def runner_has_design(cli):
+    """design_supported for the version record of `cli`; an override needs no record."""
+    override = os.environ.get('AUTOPILOT_DESIGN') in ('0', '1')
+    return design_supported(None if override or not cli else tool_info(cli)['version'])
 
 
 def base_command(command):
@@ -420,11 +434,10 @@ def tools_used(meta):
     """The CLIs whose account a session (its session.json) uses, as a list of `claude` and `codex`.
 
     Its executor, and Codex when that is the external review tool of a Claude run. The tool in the
-    runner argv wins over the config of the repository; a config that cannot be read counts as one
-    that sets nothing.
+    runner argv wins over the config; an unreadable config sets nothing. A decision model: executor.
     """
-    if meta.get('executor') == 'codex':
-        return ['codex']  # the Codex executor runs no external review
+    if decidelaunch.is_decide(meta) or meta.get('executor') == 'codex':
+        return [meta.get('executor') or 'claude']  # no external review
     argv, tool = [str(arg) for arg in meta.get('argv') or []], None
     for arg, after in zip(argv, [*argv[1:], None]):
         flag, _, value = arg.partition('=')
@@ -501,7 +514,7 @@ def spec_problems(executor, cfg, catalog=None):
     and Codex efforts the runner drops or the model does not support."""
     problems = []
     wrong = CLAUDE_FAMILY if executor == 'codex' else CODEX_FAMILY
-    for key in ('plan_model', 'task_model', 'review_model'):
+    for key in PHASE_MODEL_KEYS:
         model = cfg.get(key, '').split(':')[0].strip()
         if model and wrong.search(model):
             problems.append(f'{key} = {cfg[key]} names a model the {executor} executor cannot '
@@ -511,7 +524,7 @@ def spec_problems(executor, cfg, catalog=None):
         return problems
     base_model = cfg.get('codex_model', '').strip()
     base_effort = cfg.get('codex_reasoning_effort', '').strip()
-    for key in ('plan_model', 'task_model', 'review_model'):
+    for key in PHASE_MODEL_KEYS:
         spec = cfg.get(key, '')
         model, _, effort = spec.partition(':')
         model, effort = model.strip() or base_model, effort.strip()

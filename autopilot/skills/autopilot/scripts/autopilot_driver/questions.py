@@ -1,15 +1,13 @@
-"""The question queue of a flow: workers add questions, the orchestrator shows and answers them.
+"""The question queue of a flow: the driver adds questions, the orchestrator shows and answers them.
 
-One file per question: <state>/flows/<flow>/questions/q<N>.json. The queue is FIFO: the
-oldest open question is the head, and only the head has a running timer. The timer starts
-when the orchestrator runs `question shown` after it showed the question, so no question
-expires before the user saw it. Every queue call holds the queue lock and first checks the
-queue (sweep): a session question whose prompt is gone becomes stale, and a shown head past
-its deadline takes its recommendation (by auto). With `[timeouts] decide = 0` an implement
-question is not asked: it takes its recommendation at once. An answer goes through its
-journal (delivery.py), so a kill never loses it and never delivers it twice. A question of a
-lost session stays open until the resumed runner asks again (delivery.open_prompt_of); an
-answer in this gap is kept, and the question is not the head any more.
+One file per question: <state>/flows/<flow>/questions/q<N>.json. The queue is FIFO: the oldest open
+question is the head, and only the head has a running timer. It starts at `question shown`, so no
+question expires before the user saw it (`qnudge.unwatched` starts it when no chat watches). Every
+queue call holds the queue lock and first sweeps the queue: a session question whose prompt is gone
+becomes stale, and a shown head past its deadline takes its recommendation (by auto). With
+`[timeouts] decide = 0` an implement question takes its recommendation at once. An answer goes
+through its journal (delivery.py): a kill never loses it or delivers it twice. A question of a lost
+session stays open until its resumed runner asks again (delivery.open_prompt_of), with its answer.
 """
 import os
 import re
@@ -22,15 +20,14 @@ from .common import DRAFT_ACTIONS, now, one_line, read_json, YESNO
 from .timing import fmt_duration, load_policy, NOT_ASKED, parse_duration
 from .watch import queue_lock
 from .design import blob_hash, flow_design_rel
-from .answers import answer_to, AnswerError
+from .answers import answer_to, AnswerError, read_text_file
 from .delivery import (
     find_session, flow_log, move_questions, OPEN, open_prompt_of, prompt_question, save, STALE)
 from .qshow import never_expires, prompt_shape
 from .flowdone import reopen
 from .flows import (
-    DONE,
-    FlowError, flow_questions, load_flow, renew_lease, require_flow,
-    run_flow_command, story_label, unanswered, with_lease)
+    DONE, FlowError, flow_questions, load_flow, renew_lease, require_flow, run_flow_command,
+    story_label, unanswered, with_lease)
 
 KINDS = ('question', 'choice', 'yesno', 'draft')  # `text` comes only from a session prompt
 NEEDS_RECOMMENDATION = ('choice', 'yesno', 'draft')
@@ -61,7 +58,8 @@ def resolve(q, choice=None, action=None, text=None):
     """The answer {choice, action, text, summary} to q from the answer flags.
 
     The rule is answers.answer_to, as for a session prompt. The queue also takes a draft action
-    as --choice 1-4 and a yes or no as --text.
+    as --choice 1-4 and a yes or no as --text. A choice by its number keeps the text that comes
+    with it (`Revise the plan`: what must change); the summary stays the option.
     """
     kind, opts = q['kind'], q.get('options') or []
     if kind == 'draft' and choice is not None:
@@ -77,9 +75,10 @@ def resolve(q, choice=None, action=None, text=None):
     elif kind not in ('draft', 'yesno') and choice is not None and not opts:
         raise QuestionError('this question has no options: give --text')
     try:
-        return answer_to(kind, opts, QUEUE_WORDS, choice, action, text)
+        found = answer_to(kind, opts, QUEUE_WORDS, choice, action, text)
     except AnswerError as exc:
         raise QuestionError(str(exc)) from None
+    return dict(found, text=one_line(text) or None) if kind == 'choice' and choice else found
 
 
 def recommendation(q, number, text):
@@ -141,18 +140,16 @@ def same_answer(q, by, choice=None, action=None, text=None):
     return done.get('by') == by and all(done.get(k) == a[k] for k in a)
 
 
-def cancel(flow, why, sender=None, qid=None):
+def cancel(flow, why=None, sender=None, qid=None):
     """Cancel the open questions of the flow (of one worker with sender, or one with qid): nothing
     is sent. A worker in `question wait` gets the state `cancelled`. Returns the cancelled ids.
-    """
+    No why: only the ones that the end of the flow left (`sweep`), none of a run that opened it."""
     done = []
     with queue_lock(flow):
         for q in sweep(flow):
-            if q['state'] == 'open' and sender in (None, q['from']) and qid in (None, q['qid']):
-                q.update(state='cancelled', stale_reason=why, ended=now())
-                save(q)
-                flow_log(q, kind='note', by='autopilot', text=f"question {q['qid']} cancelled",
-                         reason=why, question=q['question'])
+            mine = sender in (None, q['from']) and qid in (None, q['qid'])
+            if why and mine and q['state'] == 'open':
+                delivery.cancel_one(q, why, now())
                 done.append(q['qid'])
     return done
 
@@ -185,6 +182,13 @@ def sweep(flow):
     does a shown head past its deadline. A head that is not shown never expires.
     """
     questions = flow_questions(flow)
+    info = load_flow(flow) or {}
+    done, ends = info.get('state') == DONE, info.get('ends') or 0
+    for q in questions:  # an older end counts also after a reopen: nobody acts on the answer
+        if q['state'] == 'open' and (done or (q.get('flow_ends') or 0) < ends):
+            delivery.cancel_one(q, 'the flow is done', now())
+    if done:
+        return questions
     stuck = delivery.resume_answers(flow, questions, now())  # answers that a kill stopped
     for q in questions:
         if q['state'] == 'open' and q.get('session') and q['qid'] not in stuck:
@@ -255,7 +259,7 @@ def view(q, questions):
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
             'accepted': q.get('accepted'), 'accept_error': q.get('accept_error'),
-            **{k: q[k] for k in ('stale_reason', 'kept_answer') if q.get(k)}}
+            **{k: q[k] for k in ('stale_reason', 'kept_answer', 'shown_by') if q.get(k)}}
 
 
 def design_review(flow, info, path, kind):
@@ -293,12 +297,13 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
     if info.get('state') == DONE:  # a done flow shows no question
         with common.file_lock(common.flow_dir(flow) / 'flow.lock'):
             reopen(flow, 'a new question comes in it')
+        info = require_flow(flow)
     review = design_review(flow, info, approve_design, kind) if approve_design else None
     if review:
         if decision == 'decide':  # `decide = 0` answers it unasked: never approve an epic so
             raise QuestionError('--approve-design takes --decision design, not decide')
         kind = 'yesno'
-    sender, question, reason = (one_line(x) for x in (sender, question, reason))
+    sender, question, reason = map(one_line, (sender, question, reason))
     for value, flag in ((sender, '--from'), (question, '--question'), (reason, '--reason')):
         if not value:
             raise QuestionError(f'{flag} is empty')
@@ -326,6 +331,8 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
             raise QuestionError(f'the prompt is a {shape[0]}, not a {kind}')
         kind, opts = shape
         bound = (sdir.name, w)
+        if not details_file and w.get('problems_file') and Path(w['problems_file']).is_file():
+            details_file = w['problems_file']  # the format problems of a design draft
     else:
         opts = [one_line(o) for o in options or [] if one_line(o)]
         kind = kind or ('choice' if opts else 'question')
@@ -376,7 +383,7 @@ def add(flow, sender, question, reason, decision, options=None, kind=None, recom
                  'shown': None, 'deadline': None, 'remind_at': None, 'reminded': False,
                  'never': False, 'extended_s': None, 'answer': None,
                  'story': question_story(info, sender, find_session(bound[0]) if bound else None),
-                 'design_review': review}
+                 'design_review': review, 'flow_ends': info.get('ends') or 0}  # see `sweep`
             questions.append(q)
         q['from'] = sender  # the worker that waits for the answer now
         save(q)
@@ -400,12 +407,18 @@ def shown(qid):
                                 '(one question at a time)')
         again = bool(q.get('shown'))
         if not again:
-            q['shown'] = now()
-            custom = q.get('extended_s') is not None
-            start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
+            show(q)
+        elif q.pop('shown_by', None):  # a driver timer (`qnudge.unwatched`): the user saw it
             save(q)
         v = view(q, questions)
         return dict(v, already_shown=again, text=qshow.plain_form(v, v['default_in_s']))
+
+
+def show(q):
+    """Mark q shown now and start its timer (hold the queue lock); `question extend` gives it."""
+    q['shown'], custom = now(), q.get('extended_s') is not None
+    start_timer(q, q['extended_s'] if custom else q['timeout'], remind=not custom)
+    save(q)
 
 
 def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
@@ -552,8 +565,7 @@ def cmd_question_add(args):
 
 
 def cmd_question_answer(args):
-    if args.text_file:
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
+    read_text_file(args)
     if args.reply is None:
         if not args.by:
             common.die('give --by user|agent (or --reply TEXT: then --by is user)')

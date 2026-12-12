@@ -46,37 +46,58 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
 | Loading a skill by name (Claude Code: the Skill tool; Codex: `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
-| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | The flow workers: one per SIMPLE flow, the epic, each story and the final pull request (`orchestrator.md`, `worker.md`); diagnosis, large report walkthroughs | Inline mode: the chat takes both roles, one story at a time, with the same commands, and never blocks in `question wait` ("Inline Mode" in `orchestrator.md`) |
-| Message to a subagent that lives or ended (Claude Code: `SendMessage`) | The brief of `AP flow recover` goes to the same worker, which keeps its context | A new subagent with the same brief; with no subagents, the chat runs the item |
-| Plugin agent `autopilot:story-worker` (Claude Code with this plugin: the `subagent_type` of the Agent tool) | Starts each story worker with a prompt cache of 1 hour ("The Story Worker Agent" in `orchestrator.md`) | A general worker with the same brief, in Codex and in every other host, also in Claude Code with copied skills. Its prompt cache keeps the default of the host |
+| Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | Only a read-only helper of the chat: the diagnosis of a failure (`recovery.md`), a large report walkthrough, the release lookups of setup. A flow uses no subagent: its conductor runs each step | The chat does the same work itself |
 
-A worker subagent never talks to the user and never uses a question tool:
-it sends critical questions to the flow's queue (`worker.md`). Only the
-orchestrator chat asks the user.
-
-The story worker agent sets `experimental: {cacheTtl: 1h}`. A
-`subagentPromptCacheTtl` setting or variable of the user wins over it. The
-field is experimental: when Claude Code drops it, the worker gets the cache
-time of Claude and nothing fails.
+The conductor and a decision model never talk to the user and never use a
+question tool: they send each critical question to the flow's queue, and the
+question names who waits (`--from`). Only the orchestrator chat asks the user
+("Relay a Question" in `orchestrator.md`).
 
 A turn that ends while a session runs is fine only when something will wake
 the agent again (a completion notice). Without one, keep the turn active
 with foreground `next` calls until the session ends; the run itself
 continues either way, and `list`/`next` reattach later.
 
-## Long Waits of a Worker
+## The Decision Model
 
-A worker waits with `question wait` and `next --worker`. Each return costs a
-model call, so each wait is as long as the host permits:
+A decision model handles one event of a flow with no chat ("The Decision
+Model" in `orchestrator.md`). It is a headless process that the driver starts,
+not a subagent. The `headless` field of the row of the executor in the
+`hostenv.HOSTS` table gives its command, so it needs no tool of the host:
+
+| Host | The decision model | Fallback |
+|---|---|---|
+| Claude Code | `claude -p`, for `executor = claude`. The driver starts it, never the chat | A failed route starts the host default model and sends one `⚠` line. With no `claude` on the clean `PATH`, the decision ends with `no-cli` and the driver asks the user |
+| Codex | `codex exec`, for `executor = codex`. The driver starts it, never the chat | The same, for `codex` |
+| A host with no subagents | The same CLI of the executor: `claude -p` or `codex exec` | Nothing more: the decision model needs no subagent and no tool of the host |
+
+The executor of the effective config selects the CLI, not the host of the
+chat. So a Claude Code chat with `executor = codex` gets `codex exec`. The
+flags of the model and the effort are in "Add a New Host" below.
+
+## Change Requests
+
+A change request needs no tool of the host. On each host (Claude Code,
+Codex or another host), the chat records the request of the user with its
+shell tool: `AP change add --flow <flow> --text "<the request>"`. The
+conductor applies it at the next safe point with a decision model
+(`plan-change`): `claude -p` or `codex exec`, as above. `flow next` shows
+the update lines `recorded`, `applied` and `refused` ("Change Requests" in
+`orchestrator.md`).
+
+## Long Waits of the Chat
+
+The chat waits with `flow next` (and with `next` for a run with no flow).
+Each return costs a model call, so each wait is as long as the host permits:
 
 | Host | Command limit | The wait |
 |---|---|---|
-| Claude Code | 10 minutes in the foreground | `question wait` with its default (540 s), `next --worker --timeout 540`; Bash timeout 600000 ms |
-| Codex | None for a process that the agent polls | `--timeout 6900`; poll the same process until it exits |
-| Another host | The limit of its command tool | `--timeout` below that limit; 240 when the limit is unknown |
+| Claude Code | 2 hours for a background command | `flow next` in the background with its default (`--timeout 6900`, below that limit); Bash timeout 7200000 ms |
+| Codex | None for a process that the agent polls | The default `--timeout 6900`; poll the same process until it exits |
+| Another host | The limit of its command tool | `--timeout` below that limit; 60 when the limit is unknown (the row "Neither" above) |
 
-This is only for a worker. The `next` loop of a run with no flow does not
-change.
+The conductor and a decision model do not wait in a chat: they are processes
+of the driver.
 
 ## Waking a Limited Chat
 
@@ -99,17 +120,17 @@ The watchdog is the fallback in every host. It needs no tool of the host:
 | Another terminal on macOS or Linux, or a failed command above | shows a desktop notification |
 | Another terminal on Windows | cannot reach the chat: the user sends a message after the reset |
 
-## Waits, Handoffs and Logins
+## Waits and Logins
 
 Each feature of a long run works without a tool of one host:
 
 | Feature | Claude Code | Codex | Another host or terminal |
 |---|---|---|---|
-| Continue a lost worker ("The Wake Path" in `orchestrator.md`) | `SendMessage` the brief to the subagent | A new subagent with the brief | A new subagent; with no subagents, the chat runs the item |
-| Handoff of a wait (`worker.md`) | The subagent ends; a story worker is `autopilot:story-worker` | The subagent ends; a general worker | The same. Inline mode hands off nothing |
+| Start of a dead conductor ("Recover the Flow" in `orchestrator.md`) | The watchdog starts it again. The chat starts no subagent | The same | The same. It needs no chat and no host tool |
+| A decision of the flow ("The Decision Model" above) | The driver starts `claude -p` or `codex exec` | The same | The same CLI of the executor |
 | Grouped updates of `flow next` | `flow next` in the background | Poll the same process | `flow next` in short chunks. The driver groups in each case |
 | Pause on an expired login ("Expired Login" in `orchestrator.md`) | Relay the question; the user runs `claude auth login` | The same; the user runs `codex login` | The same. The script sends a desktop notification on macOS and Linux |
-| Long waits | "Long Waits of a Worker" | The same table | The same table |
+| Long waits | "Long Waits of the Chat" | The same table | The same table |
 | Wait of a run for the network ("Sleep and Network Loss" in `recovery.md`) | The supervisor waits for the API of the CLI that runs the work | The same, also for the API of Codex | The same. It needs no chat, no host tool and no Orca |
 | Wake-up of a flow that no chat watches ("The Idle Wake-up" in `driver.md`) | The watchdog sends the line to the tab or the Orca chat, else a notification | The same | The same table as "Waking a Limited Chat". In a terminal that cannot be typed into: a notification on macOS and Linux, and on Windows the next message of the user |
 | End of the watcher of a `done` flow ("End the Flow" in `orchestrator.md`) | `flow next` in the background ends by itself with `FLOW done`. Start no new one | The polled `flow next` process ends by itself. Start no new one | The next short `flow next` call prints `FLOW done`. Stop the loop |
@@ -216,8 +237,9 @@ in `report.md`). Find the skill in this order:
    exists next to this plugin (`<autopilot-skill-dir>/../../../code-explainer/`)
    and follow it.
 3. Otherwise write the compact built-in report. Do this also when the skill
-   says that one of its sibling skills is missing. The report has the same
-   layout:
+   says that one of its sibling skills is missing. The conductor always
+   writes this report for the explanation of an epic (`epicexplain.py`),
+   with no model. The report has the same layout:
 
    ````markdown
    # <plain title>
@@ -305,6 +327,21 @@ One row has these fields. Only the first two are necessary:
 | `sandbox` | Variables that are set only in a sandbox of the host |
 | `no_network` | Variables that are set only in a sandbox with no network |
 | `removed` | More session variables that the runner must not see. `NAME*` is each name that starts with `NAME` |
+| `executor` | The ralphex `executor` value (`claude`, `codex`) whose CLI this host is |
+| `headless` | The command of a decision model with no chat, such as `('claude', '-p')`. The driver adds the prompt and the rights |
+| `model_args` | The flags that pick the model of a decision model, with `{}` for the model, such as `('--model', '{}')`. The driver adds them when agrouter decides a model |
+| `effort_args` | The flags that pick its effort, with `{}` for the effort, such as `('--effort', '{}')` |
+
+The decision model of each built-in host (`headless`, and the flags of `model_args` and `effort_args`):
+
+| Host | Command | Model flags | Effort flags |
+|---|---|---|---|
+| Claude Code | `claude -p` | `--model M` | `--effort E` |
+| Codex | `codex exec` | `-m M` | `-c model_reasoning_effort="E"` |
+
+**Note:** the driver adds a flag only for a model or effort that agrouter chose and that is a plain word. A `null`
+value, or a host with no such field, adds nothing, so the host default runs ("Routing of a Decision Model" in
+`driver.md`).
 
 ```python
 Host('my-host', markers=('MY_HOST',), session_id='MY_HOST_CHAT', removed=('MY_HOST_*',))

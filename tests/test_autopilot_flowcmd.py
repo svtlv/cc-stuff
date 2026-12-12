@@ -1,5 +1,7 @@
 """Autopilot 2: triage (flow kind), the approved epic revision, flow stop, story names and the
 inline loop of one chat that is orchestrator and worker at once."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -19,8 +21,11 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    common, designstart, flowcmd, flows, jobs, layout, questions, sessions, supervisor)
+    cli, common, conductlaunch, conductrec, conductwatch, designstart, flowcmd, flowdone, flows,
+    gate, jobs, layout, questions, sessions, simplestory, supervisor)
+import autopilot_ready  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
+import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
 from test_autopilot_flowwatch import FlowState, dead_pid  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
@@ -28,6 +33,11 @@ from test_autopilot_steps import EpicRepo, SMALL  # noqa: E402
 
 
 class Triage(FlowState):
+    """The triage commands; no conductor starts (SimpleConductor tests the start)."""
+
+    def setUp(self):
+        super().setUp()
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def test_a_flow_without_a_kind_waits_for_triage(self):
         out = self.ap('flow', 'start', '--task', 'build the digest platform')
@@ -74,6 +84,304 @@ class Triage(FlowState):
         out = self.ap(*start, 'plan.md')
         recorded = flows.load_flow(out['flow'])['plan']
         self.assertTrue(Path(recorded).samefile(self.repo / 'plan.md'), recorded)
+
+
+# a fake runner: only its version line matters; the note pads the file, so each install has
+# its own size (the version record is stale at a new size, with no help of a time stamp)
+RUNNER = """import sys
+if sys.argv[1:] == ['--version']:
+    print('ralphex {version}')
+# {note}
+"""
+
+
+class OldRunner(FlowState):
+    """A fake runner that has no design step."""
+
+    def setUp(self):
+        super().setUp()
+        folder = Path(self.tmp.name) / 'runner'
+        folder.mkdir()
+        self.runner = folder / 'ralphex-fake'
+        self.installs = 0
+        self.install('v1.7.0-windows.6')
+        # the fence says that the runner has the design step; this test needs the real check
+        self.env.pop('AUTOPILOT_DESIGN', None)
+        self.env['AUTOPILOT_CLI'] = str(self.runner)
+        # no conductor: the gate only (SimpleConductor turns the key on in the repository file,
+        # which wins over this global one)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
+
+    def install(self, version):
+        """The fake runner prints this version; a new size makes the version record stale."""
+        self.installs += 1
+        self.runner = kill.executable(self.runner, RUNNER.format(version=version,
+                                                                 note='x' * self.installs))
+
+    def refusal(self, *argv, again='flow kind'):
+        code, out = self.ap(*argv, ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('- the plan runner is older than v1.7.0-windows.7 and cannot write an epic: '
+                      'upgrade it: run the autopilot-setup skill', out['error'])
+        self.assertTrue(out['error'].endswith(f'\nrun {again} again after the upgrade'))
+        return out['error']
+
+
+class EpicGate(OldRunner):
+    """flow kind and flow start refuse an epic when the runner has no design step."""
+
+    def test_flow_kind_complex_is_refused_and_the_flow_stays_pending(self):
+        flow = self.ap('flow', 'start', '--task', 'build the digest platform')['flow']
+        self.refusal('flow', 'kind', '--flow', flow, '--kind', 'complex')
+        info = self.flow_json(flow)
+        self.assertEqual((info['kind'], info['stage']), ('pending', 'triage'))
+        self.assertNotIn('triage', info)
+        decisions = self.state / 'flows' / flow / 'decisions.jsonl'
+        self.assertNotIn('triage', decisions.read_text(encoding='utf-8') if decisions.exists()
+                         else '')
+        self.install('v1.7.0-windows.7')  # the upgrade: the same command passes
+        out = self.ap('flow', 'kind', '--flow', flow, '--kind', 'complex')
+        self.assertEqual(out, {'flow': flow, 'kind': 'complex', 'stage': 'design'})
+        self.assertEqual(self.flow_json(flow)['kind'], 'complex')
+
+    def test_flow_kind_simple_needs_no_design_step(self):
+        flow = self.ap('flow', 'start', '--task', 'add caching')['flow']
+        out = self.ap('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual((out['kind'], out['stage']), ('simple', 'plan'))
+
+    def test_a_flow_that_is_not_pending_gets_the_already_recorded_error(self):
+        flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
+        code, err = self.ap('flow', 'kind', '--flow', flow, '--kind', 'complex', ok=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(err['error'], f'flow {flow} is simple already: triage records its '
+                                       'result once')
+        self.assertEqual(self.flow_json(flow)['kind'], 'simple')
+
+    def test_an_unknown_flow_gets_the_unknown_flow_error(self):
+        code, err = self.ap('flow', 'kind', '--flow', 'flow-20261207-120000-ffff', '--kind',
+                            'complex', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('unknown flow', err['error'])
+
+    def test_flow_start_complex_is_refused_and_makes_no_flow(self):
+        self.refusal('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform',
+                     again='flow start')
+        self.assertEqual(list((self.state / 'flows').glob('*')), [])
+        self.install('v1.7.0-windows.7')
+        out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')
+        self.assertEqual((out['kind'], out['stage']), ('complex', 'design'))
+
+    def test_the_other_ways_to_start_still_work(self):
+        simple = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')
+        self.assertEqual((simple['kind'], simple['stage']), ('simple', 'plan'))
+        pending = self.ap('flow', 'start', '--task', 'build the digest platform')
+        self.assertEqual((pending['kind'], pending['stage']), ('pending', 'triage'))
+
+    def test_a_runner_that_prints_no_version_never_blocks(self):
+        self.runner = kill.executable(self.runner, 'print("ralphex dev build")\n')
+        out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'build the digest platform')
+        self.assertEqual(out['kind'], 'complex')
+
+    def test_a_missing_runner_is_a_matter_of_the_general_gate(self):
+        self.env['AUTOPILOT_CLI'] = str(self.runner) + '-gone'
+        code, err = self.ap('flow', 'start', '--kind', 'complex', '--task', 'x', ok=False)
+        self.assertEqual(code, 1)
+        self.assertIn('nothing starts', err['error'])
+        self.assertNotIn('cannot write an epic', err['error'])
+
+
+class SimpleConductor(OldRunner):
+    """The conductor of a SIMPLE flow (Story 15). The commands run in this process, the launch is a
+    fake, and the runner is too old for an epic."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo)
+        self.launched, self.gates = [], []
+        patcher = unittest.mock.patch.dict(os.environ, {'AUTOPILOT_CLI': str(self.runner)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('AUTOPILOT_DESIGN', None)  # patch.dict puts it back
+        for target, name, value in (
+                (conductlaunch, 'start', self.fake_start),
+                (gate, 'require_ready', self.watched('require_ready', gate.require_ready)),
+                (gate, 'epic_refusal', self.watched('epic_refusal', gate.epic_refusal))):
+            patcher = unittest.mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.key('on')
+
+    def key(self, value):
+        self.write('.autopilot/config', f'driver_steps = {value}\n')
+
+    def fake_start(self, flow, by):
+        self.launched.append((flow, by))
+        return {'flow': flow, 'by': by, 'method': 'popen', 'pid': 1}
+
+    def watched(self, name, real):
+        """The real function of `gate`, with its name in self.gates at each call."""
+        def call(*args, **kwargs):
+            self.gates.append(name)
+            return real(*args, **kwargs)
+        return call
+
+    def run_here(self, *argv, code=0):
+        """The last JSON line of a driver command in this process."""
+        args, out, got = cli.build_parser().parse_args(argv), io.StringIO(), 0
+        with contextlib.redirect_stdout(out):
+            try:
+                args.fn(args)
+            except SystemExit as exc:
+                got = exc.code
+        self.assertEqual(got, code, out.getvalue())
+        return json.loads(out.getvalue().strip().splitlines()[-1])
+
+    def starts(self):
+        """(name, command) of each way to start a flow with a task or a plan file."""
+        (self.repo / 'plan.md').write_text('# Plan: x\n', encoding='utf-8')
+        start = ('flow', 'start', '--kind', 'simple', '--task', 'add caching')
+        return (('task', start), ('plan file', (*start, '--plan', 'plan.md')))
+
+    def pending(self):
+        flow = self.run_here('flow', 'start', '--task', 'add caching')['flow']
+        self.gates.clear()
+        return flow
+
+    def test_flow_start_simple_starts_the_conductor(self):
+        for name, argv in self.starts():
+            with self.subTest(start=name):
+                self.launched.clear()
+                self.gates.clear()
+                out = self.run_here(*argv)
+                flow = out['flow']
+                self.assertEqual(self.launched, [(flow, 'flow-start')])
+                self.assertEqual((out['kind'], out['stage'], out['conductor']['by']),
+                                 ('simple', 'plan', 'flow-start'))
+                self.assertEqual(self.gates, ['require_ready'])
+                rec, info = conductrec.read(flow), flows.load_flow(flow)
+                self.assertEqual((rec['state'], rec['pid']), ('running', None))
+                self.assertIs(conductrec.restart_due(flow, flowdone.flow_finished(info)), True)
+                if name == 'task':
+                    self.assertIsNone(info['plan'])
+                else:  # the conductor reads the plan file in flow.json
+                    self.assertTrue(Path(info['plan']).samefile(self.repo / 'plan.md'))
+                [note] = [e for e in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
+                          if e.get('text') == 'started the conductor (popen)']
+                self.assertEqual(note['reason'], simplestory.DRIVER_RUNS['simple'])
+
+    def test_flow_kind_simple_starts_the_conductor(self):
+        flow = self.pending()
+        self.assertEqual(self.launched, [])  # a flow in triage has no conductor
+        self.assertIsNone(conductrec.read(flow))
+        out = self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
+        self.assertEqual((out['kind'], out['conductor']['by']), ('simple', 'flow-kind'))
+        self.assertEqual(self.gates, [])
+        self.assertIs(conductrec.owns(flow, False), True)
+
+    def test_a_kind_call_after_a_stop_before_the_record_starts_the_conductor(self):
+        flow = self.pending()
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        (common.flow_dir(flow) / conductrec.RECORD).unlink()  # the stop came before the record
+        self.launched.clear()
+        out = self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
+        self.assertEqual((out['kind'], out['conductor']['by']), ('simple', 'flow-kind'))
+        self.assertIsNotNone(conductrec.read(flow))
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple', code=1)  # a record: no retry
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'complex', code=1)  # another kind
+        self.assertEqual(len(self.launched), 1)
+
+    def test_the_watchdog_is_asked_for_before_the_flow_is_made(self):
+        """A stop right after the one write of flow.json still finds a watchdog: it was asked
+        for first, and it stays 30 minutes without work."""
+        seen = []
+
+        def asked(sdir):
+            seen.append((Path(sdir).name, Path(sdir).exists()))
+        with unittest.mock.patch.object(flowcmd.watchdogjob, 'session_start', side_effect=asked):
+            self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        self.assertEqual(seen[0], (flow, False))  # the flow folder does not exist yet
+        self.assertEqual(len(seen), 3)  # before the flow, after it, and in the conductor start
+
+    def test_a_stop_after_the_flow_is_made_leaves_a_lost_conductor(self):
+        """flow start --kind keeps the launch intent in its first write: a stop right after it
+        leaves a flow that the watchdog gives a record and a conductor."""
+        calls = []
+
+        def second_call_stops(sdir):
+            calls.append(sdir)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+        with unittest.mock.patch.object(flowcmd.watchdogjob, 'session_start',
+                                        side_effect=second_call_stops):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        info = flows.load_flow(flow)
+        self.assertIs(info['conduct'], True)  # the launch intent is in the first write
+        self.assertEqual(self.launched, [])
+        self.assertEqual(conductwatch.record_flows(), [flow])
+        self.assertIsNotNone(conductwatch.work_left(flow)[1])
+        self.assertIsNotNone(conductrec.read(flow))
+
+    def test_a_stop_before_the_record_leaves_the_intent_for_the_watchdog(self):
+        """The stop comes after the one write of flow.json and before conductor.json: the
+        watchdog reads `conduct` and makes the record."""
+        with unittest.mock.patch.object(flowcmd, 'note_conductor', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        self.assertIsNone(conductrec.read(flow))
+        self.assertEqual(conductwatch.record_flows(), [flow])
+        self.assertIsNotNone(conductwatch.work_left(flow)[1])
+        self.assertIsNotNone(conductrec.read(flow))
+
+    def test_a_kind_call_on_a_flow_of_the_worker_path_starts_no_conductor(self):
+        """A flow of autopilot 2.1.0 has a kind and no record, but its stories run: a retry
+        must not start a second design beside them."""
+        for field, value in (('steps', {'1': {'state': 'running'}}),
+                             ('workers', {'w1': {'state': 'active'}})):
+            with self.subTest(field=field):
+                flow = self.pending()
+                self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+                (common.flow_dir(flow) / conductrec.RECORD).unlink()
+                with flows.edit_flow(flow) as info:
+                    info[field] = value
+                self.launched.clear()
+                self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple', code=1)
+                self.assertEqual(self.launched, [])
+                self.assertIsNone(conductrec.read(flow))
+
+    def test_the_key_off_starts_nothing(self):
+        self.key('off')
+        for name, argv in self.starts():
+            with self.subTest(start=name):
+                self.gates.clear()
+                out = self.run_here(*argv)
+                self.assertNotIn('conductor', out)
+                self.assertIsNone(conductrec.read(out['flow']))
+                self.assertEqual(self.gates, ['require_ready'])
+        flow = self.pending()
+        self.assertEqual(self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple'),
+                         {'flow': flow, 'kind': 'simple', 'stage': 'plan'})
+        self.assertIsNone(conductrec.read(flow))
+        self.assertEqual((self.launched, self.gates), ([], []))
+
+    def test_the_old_runner_is_refused_for_an_epic_only(self):
+        flow = self.pending()
+        before = sorted((self.state / 'flows').iterdir())
+        for argv in (('flow', 'start', '--kind', 'complex', '--task', 'build the platform'),
+                     ('flow', 'kind', '--flow', flow, '--kind', 'complex')):
+            with self.subTest(command=argv[1]):
+                out = self.run_here(*argv, code=1)
+                self.assertIn('the plan runner is older than v1.7.0-windows.7', out['error'])
+        self.assertEqual(sorted((self.state / 'flows').iterdir()), before)
+        self.assertEqual(self.launched, [])
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
 
 
 class DesignApproval(EpicRepo):
@@ -197,6 +505,7 @@ class DesignReviewFlow(EpicRepo):
     def setUp(self):
         super().setUp()
         self.write(DESIGN, SMALL)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the design worker path
         self.flow = self.ap('flow', 'start', '--kind', 'complex', '--task',
                             'build the digest platform')['flow']
         # the flow folder holds the file that the "Explain the epic" step of the design worker writes
@@ -261,6 +570,91 @@ class StoppedFlow(FlowState):
         code, err = self.ap('flow', 'stop', '--flow', flow, ok=False)
         self.assertEqual(err['error'], f'flow {flow} is stopped already')
 
+    def test_a_flow_is_not_stopped_while_a_child_of_a_publish_still_runs(self):
+        flow = self.design_flow(text=SMALL)
+        run = self.make_session(flow, '20261201-100000-run-aaaa', kind='run')
+        common.write_json(run / 'state.json', {'status': 'done', 'pid': dead_pid()})
+        ops = run / 'ops'
+        ops.mkdir()
+        child = {'step': 'pull-request', 'label': 'pr-create', 'pid': os.getpid(),
+                 'token': common.process_token(os.getpid())}
+        common.write_json(ops / 'publish.json', {'kind': 'publish', 'children': [child]})
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopping')  # `gh` may open a request
+        common.write_json(ops / 'publish.json', {'kind': 'publish', 'children': [
+            dict(child, pid=dead_pid(), token=None)]})
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopped')
+
+    def test_the_git_lock_of_a_killed_publish_keeps_the_flow_stopping(self):
+        # a kill after the push ended and before the release of the lock: no child is left, and the
+        # lock of the dead process is held until it is stale
+        flow = self.design_flow(text=SMALL)
+        lock = common.flow_dir(flow) / 'git.lock'
+
+        def held(age):
+            lock.write_text(json.dumps({'pid': dead_pid(), 'proc': None, 'thread': 1,
+                                        'started': time.time() - age, 'id': 'x'}))
+        held(0)
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopping')
+        held(common.LOCK_STALE_S - 10)
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopping')
+        held(common.LOCK_STALE_S + 1)
+        self.assertEqual(flowcmd.settle_stop(flow)['state'], 'stopped')
+
+    def test_a_new_publish_journal_keeps_the_running_child_of_the_one_it_replaces(self):
+        from autopilot_driver import journal
+        folder = Path(self.tmp.name) / 'ops'
+        folder.mkdir()
+        child = {'step': 'pull-request', 'label': 'pr-create', 'pid': os.getpid(),
+                 'token': common.process_token(os.getpid())}
+        with journal.op_lock(folder, 'publish', None):
+            old = journal.begin(folder, 'publish', None, params={'mode': 'pr'}, steps=('a',))
+            old.record['children'] = [child, dict(child, pid=dead_pid(), token=None)]
+            old.save()
+            new = journal.begin(folder, 'publish', None, params={'mode': 'push'}, steps=('a',))
+        self.assertFalse(new.resumed)
+        self.assertEqual(new.record['children'], [child])  # the dead one is dropped
+        self.assertEqual(journal.running_children(folder), ['pr-create'])
+
+    def test_a_stopped_simple_flow_refuses_its_open_changes_with_no_conductor(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            conductrec.update(flow)  # a conductor record: the conductor is at work (and dead now)
+            changes.add(flow, None, 'also add a test')
+        self.assertEqual(len(changes.pending(flow)), 1)
+        self.assertEqual(flowcmd.stop_flow(flow)['state'], 'stopped')
+        self.assertEqual(changes.pending(flow), [])  # the watchdog skips a stopped flow
+
+    def test_a_change_that_comes_during_a_stop_never_stays_open(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        real, states = changes.check_text, []
+
+        def stop_first(*args):  # `add` read the active flow already
+            states.append(flowcmd.stop_flow(flow)['state'])
+            return real(*args)
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True), \
+                unittest.mock.patch.object(changes, 'check_text', stop_first):
+            conductrec.update(flow)
+            found = changes.add(flow, None, 'also add a test')
+        self.assertEqual(states, ['stopped'])
+        self.assertEqual((found['state'], found['reason']), ('refused', 'flow-stopping'))
+        self.assertEqual(changes.pending(flow), [])
+
+    def test_a_stop_waits_for_a_change_that_passed_its_check(self):
+        from autopilot_driver import changes, timing
+        flow = flows.start_flow('simple', 'add the cache', str(self.repo))['flow']
+        real, held = changes._append, []
+
+        def append(*args, **kwargs):
+            held.append(common.flow_dir(flow) / 'flow.lock' in common.held_locks())
+            return real(*args, **kwargs)
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True), \
+                unittest.mock.patch.object(changes, '_append', append):
+            conductrec.update(flow)
+            changes.add(flow, None, 'also add a test')
+        self.assertEqual(held, [True])  # `flow stop` writes its state under the same lock
+
     def test_a_stopping_flow_ends_each_claim_when_its_session_stops(self):
         flow = self.design_flow(text=SMALL)
         flows.claim(flow, 'design-1', 'design')
@@ -312,7 +706,7 @@ class RecoverCommand(FlowState):
             f'flow {flow} · simple · stage plan · 1 to recover',
             f'1. RESUME (plan): session {lost} is lost (its supervisor is gone, status running)',
             '   start worker simple-1 with this brief:',
-            '     worker: simple-1 (role: simple); follow references/worker.md',
+            '     worker: simple-1 (role: simple)',
             f'     flow: {flow}: add caching',
             f'     env: AUTOPILOT_STATE_DIR={self.state}',
             f"     safety: {' '.join(layout.SAFETY_RULES)}",
@@ -501,6 +895,7 @@ class WithRunner(unittest.TestCase):
     def setUp(self):
         test_autopilot.AutopilotDriver.setUp(self)
         default_policy(self)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the chat runs the sessions
 
     drive = test_autopilot.AutopilotDriver.drive
     wait = test_autopilot.AutopilotDriver.wait
