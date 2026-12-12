@@ -49,16 +49,16 @@ the account first, then the quota ("Check the Account First" in `limits.md`).
 | `finish-op` | Run the given command: the one that the kill stopped, with the same arguments. It reads its journal and continues at the first open step. It does not repeat a push, a pull request, a merge or an answer that is already done (`resumed: true` in its output). |
 | `watch` | The session still runs. Watch it with the given `AP next` command. |
 | `resume` | Run `AP resume <session>`: for a run and for a plan session, and for a lost decision model (kind `decide`, no story part). For a `failed` session, find and fix the cause first ("Known Problems"). |
-| `continue`, `new-worker` | The worker, or a new one, runs the given command of the next stage. |
+| `continue` | The chat runs the given command of the next stage (`run here`), for example the triage of a `pending` flow. |
 | `blocked` | The user must do a step first ("Exact Resume Lost"). A session that the user stopped waits for "resume". |
 
 The watchdog resumes a lost session too, without the chat ("The Watchdog"
 below). Do not wait for it: only one new session starts.
 
-A part whose worker handed off a wait ("The Handoff" in `orchestrator.md`)
-gets no `watch`, no `question wait` and no `merge` item while the driver
-waits. When the wait is over, its item goes to a new worker under the same
-label. A kill loses no wait.
+A part of a flow that its conductor runs gets no item. The output says
+`nothing to recover` with the reason, and the watchdog starts a dead
+conductor again ("Recover the Flow" in `orchestrator.md`). A kill loses no
+step: the conductor continues at the step of its record.
 
 Do not remove an `ops/` file by hand. The file is the journal of a command:
 it records the steps that are done. Without it, the next run cannot tell
@@ -189,14 +189,14 @@ state folder.
 
 ## Sleep and Network Loss
 
-After a sleep of the laptop, the network can be off for a time. A run, a worker
-or the chat can then end with a network error, for example `Can't reach the API
+After a sleep of the laptop, the network can be off for a time. A run, the
+conductor or the chat can then end with a network error, for example `Can't reach the API
 server (ENOTFOUND)`. Autopilot waits for the network and goes on by itself.
 
 ```
 network off ─┬─► the run ────────► the supervisor waits ─────► same step, no restart used
              ├─► the CI wait ────► flow next waits ──────────► next lookup
-             ├─► a worker ───────► the chat continues it ────► flow recover
+             ├─► the conductor ──► its next pass tries again ► the same step
              └─► the chat ───────► the watchdog waits 10 min ► one line ─► flow recover, flow next
 ```
 **Note:** each line is one part that the loss can stop, who waits for it, and how
@@ -206,7 +206,7 @@ it goes on.
 |---|---|---|
 | A run cannot reach its API | The supervisor. It waits up to 24 hours and starts the same step again ("The Lost Network" in `driver.md`) | Nothing. After 24 hours, the run is `failed` with the category `network`: the chat runs `AP resume <session>` when the network is on |
 | The CI checks cannot be read | `flow next`. A lookup with no network does not count as an error ("The CI Wait" in `driver.md`) | Nothing |
-| A worker subagent ends with a network or API error | The chat, with `AP flow recover --flow <flow>`. It checks the branch, the pull request and CI first ("Restart a Worker" in `orchestrator.md`) | Nothing |
+| The conductor cannot reach the network | The conductor. A later pass tries the step again. The watchdog starts a dead conductor again ("The Conductor" in `driver.md`) | Nothing |
 | The chat ends or stops, and a session still runs | The supervisor wakes the chat when the run needs it ("Waking the Chat" in `control.md`) | Nothing. With a notification only: open the chat |
 | The chat ends or stops, and nothing of the flow runs | The watchdog. 10 minutes after the machine is awake, with the network on, it sends one line, then 3 more, 30 minutes apart ("The Idle Wake-up" in `driver.md`) | Nothing. With a notification only: open the chat. On Windows in a terminal that cannot be typed into: write "continue" |
 | No chat came after the 4 lines, or the flow had no activity for 24 hours | Nobody | Write "continue" in the chat, or run `AP flow recover --flow <flow>` in a new one |
@@ -235,7 +235,6 @@ account itself ("After an Account Change" in `orchestrator.md`).
 | `finish-op` with `AP flow next --flow <flow> --timeout 0` | A session must still move, or a kill stopped the move. The chat runs the command, then `flow recover` again. |
 | `blocked` | The session cannot move: ticked work has no commit ("Exact Resume Lost"). |
 | `resume` | The session did not start again on the new account. `why` has the reason. |
-| `continue` for a worker that `was silent since the account change` | The worker can be alive, or gone with the old account. Send it the brief, or start it again under the same label. |
 
 **Note:** each row is one item. A session that the driver still moves has no
 other item.
@@ -331,12 +330,13 @@ When you do not know the flow ID, read the owner mark of the epic branch:
 - The accepted design is now the committed one. It holds the story table, so
   it differs from the first approved revision.
 - It logs one `recovery` decision. `flow next` posts it as one update line.
-- Claims, questions and runner sessions do not come back. Claim a new worker
-  for each story that is not done. Before `design merge`, run and publish the
-  story again: the runner skips the ticked tasks.
-- A `running` story takes no `design worktree`. Its new worker claims `run`
-  and starts `AP run --plan <plan> --flow <flow> --step <id>` in the story
-  worktree. With no worktree, first run `design step <id> --state failed`,
+- Claims, questions, runner sessions and the record of the conductor do not
+  come back, so no conductor runs the rebuilt flow (backlog item
+  `20261211-autopilot-rebuild-has-no-conductor.md`). Before `design merge`,
+  run and publish each story that is not done again: the runner skips the
+  ticked tasks.
+- A `running` story takes no `design worktree`. Start `AP run --plan <plan>
+  --flow <flow> --step <id>` in the story worktree. With no worktree, first run `design step <id> --state failed`,
   then `--state queued`, then `design worktree <id>`.
 - A SIMPLE flow has no epic branch. Start a new flow for it.
 
@@ -477,22 +477,21 @@ AP log <session> --kind fix --text "<commit sha: what changed>" --reason "<root 
 
 ## Flows, Workers and Conflicts
 
-In a flow with workers (`orchestrator.md`), the worker of a stage does the
-recovery of its own session with this playbook. The orchestrator recovers
-the workers themselves:
+In a flow, the conductor does the recovery of its own sessions with this
+playbook ("The Conductor" in `driver.md`). The chat recovers the conductor
+and the items that `flow recover` gives it:
 
 | Problem | Action |
 |---|---|
-| A worker subagent ends without its JSON summary | Run `AP flow recover --flow <flow>` and do the action of each item ("Restart a Worker" in `orchestrator.md`). Write no brief by hand. |
-| `flow next` reports `LOST session` | The supervisor exited. Run `AP flow recover --flow <flow>`: its worker runs `AP resume <session>`, for a run and for a plan session (the story stays on the session). |
-| `flow next` reports `NO WORKER` or `QUIET WORKER` | The worker stopped renewing its lease. When its subagent ended, run `AP flow recover --flow <flow>`: it gives the new label and the brief. |
-| `flow next` reports `WORKER NEEDED` | A worker handed off a wait, and the wait is over. Run `AP flow recover --flow <flow>` and start the worker of its item. It counts no restart. |
-| `flow recover` gives `blocked` | Start no worker. Ask the user ("Exact Resume Lost"). |
-| 3 restarts of one stage and story (`flow recover` says so) | Start no new worker. Ask a `recovery` question through the queue ("Showing a Question" in `hosts.md`): retry once more, mark the story failed (`design step <id> --state failed`), or stop the flow (`flow stop`). |
-| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The story worker merges `epic/<slug>` into the story branch in its worktree, resolves the files, runs the tests, commits, publishes again (`publish <session> --step <id>`) and runs `design merge` again from the epic worktree. |
-| A conflict the worker cannot resolve safely | The worker asks a `recovery` question with the conflicting files in a details file. Never take one side of a conflict without a check. |
+| The chat ends while the flow runs | A new chat runs `AP flow recover --flow <flow>` and does the action of each item ("Recover the Flow" in `orchestrator.md`). Write no command by hand. |
+| `flow next` reports `LOST session` | The supervisor exited. Run `AP flow recover --flow <flow>`. The watchdog resumes the session, for a run and for a plan session (the story stays on the session), and the conductor follows it. |
+| `flow next` reports `NO WORKER` or `QUIET WORKER` | `QUIET WORKER driver` is a dead conductor. Run `AP flow recover --flow <flow>`: it says `nothing to recover` with the reason. The watchdog starts the conductor again. |
+| `flow recover` says `its conductor stopped` | The watchdog gave up after 3 starts with no progress. Read `conductor.log`, fix the cause, then run `AP flow conduct --flow <flow>` in the background. |
+| `flow recover` gives `blocked` | Ask the user ("Exact Resume Lost"). |
+| `design merge` returns `merged: false` with `conflicts` | The story and the stories that need it are `blocked`. The conductor starts the decision model `merge-conflict`: it merges `epic/<slug>` into the story branch, resolves the files and publishes again. Then the conductor runs `design merge` again ("The End Stages" in `driver.md`). |
+| A conflict the model cannot resolve safely | The model gives up, and the user gets one question. Never take one side of a conflict without a check. |
 | A failed story | Its dependents are `blocked`. A retry queues it again (`design step <id> --state queued`), which also frees them. |
 
-The 3 recovery rounds count per session, and the 3 worker restarts count
-per stage and story. Log each restart on the flow: `AP log --flow <flow>
---kind recovery --text "<what>" --reason "<why>"`.
+The 3 recovery rounds count per session. The watchdog gives up after 3
+starts of the conductor with no progress, and the flow log has one
+`recovery` line for it.

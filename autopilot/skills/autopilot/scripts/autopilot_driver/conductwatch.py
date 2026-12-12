@@ -37,9 +37,18 @@ def key(flow):
 
 
 def record_flows():
-    """The flows of the state root that have a conductor record, by name."""
-    return sorted(path.parent.name for path in
-                  (common.state_root() / 'flows').glob(f'*/{conductrec.RECORD}'))
+    """The flows of the state root that have a conductor record, by name, and the flows that
+    `flow start` made with the launch intent (`conduct` in flow.json) but stopped before the
+    record."""
+    root = common.state_root() / 'flows'
+    names = {path.parent.name for path in root.glob(f'*/{conductrec.RECORD}')}
+    for path in root.glob('*/flow.json'):
+        if path.parent.name in names:
+            continue
+        info = common.read_json(path)  # a damaged file (a list, a number) has no intent
+        if isinstance(info, dict) and info.get('conduct') is True:
+            names.add(path.parent.name)
+    return sorted(names)
 
 
 def work_left(flow):
@@ -48,6 +57,9 @@ def work_left(flow):
     info = flows.load_flow(flow)
     if not isinstance(info, dict):
         return None, None
+    if info.get('conduct') is True and info.get('kind') in flows.KINDS \
+            and (info.get('state') or 'active') == 'active' and conductrec.read(flow) is None:
+        conductrec.update(flow)  # `flow start` stopped before the record: the intent is kept
     rec = conductrec.pending(flow, flowdone.flow_finished(info), info)
     if rec is None or not timing.driver_steps(info.get('repo')):
         return info, None
@@ -100,7 +112,7 @@ def watch_pass():
 
 def has_work(skip=()):
     """True when a conductor has work left, live or lost: the watchdog stays alive for its flow.
-    It changes nothing. skip: the keys whose last check failed."""
+    It changes nothing but the missing record of a flow with the launch intent. skip: the keys whose last check failed."""
     for flow in record_flows():
         with contextlib.suppress(Exception, SystemExit):  # a damaged record is no work
             if key(flow) not in skip and work_left(flow)[1] is not None:

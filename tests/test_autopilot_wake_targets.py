@@ -137,14 +137,20 @@ class KittyAndITerm(unittest.TestCase):
     def test_iterm_types_the_line_into_the_session_with_the_id(self):
         self.assertEqual(self.script(LINE), [
             'tell application "iTerm2"',
+            'set found to false',
             'repeat with w in windows',
             'repeat with t in tabs of w',
             'repeat with s in sessions of t',
-            f'if id of s is "4F-A1" then tell s to write text "{LINE}"',
-            'end repeat', 'end repeat', 'end repeat', 'end tell'])
+            'if id of s is "4F-A1" then',
+            f'tell s to write text "{LINE}"',
+            'set found to true',
+            'end if',
+            'end repeat', 'end repeat', 'end repeat',
+            'if not found then error "no session with this id"',
+            'end tell'])
 
     def test_a_quote_and_a_backslash_stay_inside_the_applescript_string(self):
-        start = 'if id of s is "4F-A1" then tell s to write text '
+        start = 'tell s to write text '
         for text, literal in (('say "hi"', r'"say \"hi\""'),
                               (r'C:\new', r'"C:\\new"'),
                               ('\\', r'"\\"'),  # the closing quote still ends the string
@@ -153,8 +159,8 @@ class KittyAndITerm(unittest.TestCase):
                                r'"\" & (do shell script \"x\") & \""')):
             with self.subTest(text=text):
                 plain, script = self.script('text'), self.script(text)
-                self.assertEqual(script[4], start + literal)
-                self.assertEqual(script[:4] + script[5:], plain[:4] + plain[5:])
+                self.assertEqual(script[6], start + literal)
+                self.assertEqual(script[:6] + script[7:], plain[:6] + plain[7:])
 
     def test_each_tab_gets_the_line_and_a_failed_command_a_notification(self):
         for tab in (self.KITTY, self.ITERM):

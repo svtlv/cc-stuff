@@ -235,6 +235,32 @@ class Review(ConductCase):
         self.assertIn(flows.load_flow(self.flow)['state'], flows.STOP_STATES)
         self.assertEqual(self.started, [])
 
+    def test_with_no_chat_the_question_takes_its_recommendation_at_its_time(self):
+        """Story 14: no chat watches the flow, so a pass starts the timer of the question, and the
+        first pass after its deadline takes the yes. `design start` runs with no user answer."""
+        clock = [common.now()]
+        with mock.patch.object(questions, 'now', lambda: clock[0]):
+            qid = self.to_review()['qid']
+            self.assertIsNone(self.step())
+            q = next(x for x in flows.flow_questions(self.flow) if x['qid'] == qid)
+            self.assertEqual((q['shown_by'], q['deadline']), ('driver', clock[0] + 3600))
+            clock[0] += 3599
+            self.assertIsNone(self.step())
+            self.assertEqual((self.started, self.record()['state']), ([], 'waiting'))
+            clock[0] += 2
+            self.assertIsNone(self.step())  # the sweep takes the yes
+            self.assertIsNone(self.step())  # design start
+        self.assertEqual(self.started, [EPIC])
+        q = next(x for x in flows.flow_questions(self.flow) if x['qid'] == qid)
+        self.assertEqual((q['answer']['by'], q['answer']['summary']), ('auto', 'yes'))
+
+    def test_a_chat_that_watches_keeps_the_timer_of_the_question(self):
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', {'pid': os.getpid()})
+        qid = self.to_review()['qid']  # a live `flow next` shows each question itself
+        self.assertIsNone(self.step())
+        q = next(x for x in flows.flow_questions(self.flow) if x['qid'] == qid)
+        self.assertEqual((q['shown'], q['deadline']), (None, None))
+
     def test_a_cancelled_question_stops_the_flow(self):
         q = self.to_review()
         questions.cancel(self.flow, 'a test', qid=q['qid'])
@@ -905,6 +931,22 @@ class Gate(GateCase):
         [entry] = [e for e in common.read_jsonl(common.flow_dir(flow) / 'decisions.jsonl')
                    if e.get('text', '').startswith('the conductor did not start')]
         self.assertEqual(entry['reason'], 'OSError: no systemd-run')
+
+    def test_with_no_key_flow_kind_and_flow_start_start_the_conductor(self):
+        # Story 14: the driver runs the steps by default; no config names the key
+        self.assertFalse(Path(os.environ['AUTOPILOT_CONFIG']).exists())
+        self.assertNotIn('driver_steps', (self.repo / '.autopilot/config').read_text(
+            encoding='utf-8'))
+        flow = self.pending()
+        self.assertEqual(flowcmd.set_kind(flow, 'simple')['conductor']['by'], 'flow-kind')
+        args = types.SimpleNamespace(task='add a design step', plan=None, kind='complex',
+                                     base=None, cli_args=[])
+        out = io.StringIO()
+        with mock.patch.object(gate, 'require_ready'), mock.patch.object(gate, 'require_epic'), \
+                contextlib.redirect_stdout(out):
+            flowcmd.cmd_flow_start(args)
+        started = json.loads(out.getvalue().strip().splitlines()[-1])['flow']
+        self.assertEqual(self.launched, [(flow, 'flow-kind'), (started, 'flow-start')])
 
     def test_the_key_of_the_flow_repository_counts_in_another_folder(self):
         Path(os.environ['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')

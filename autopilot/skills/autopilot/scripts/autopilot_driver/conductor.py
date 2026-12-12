@@ -1,7 +1,7 @@
 """The conductor of a flow (Story 4): `AP flow conduct --flow <flow>`.
 
 A detached driver process runs the stages of a flow with no worker and no chat. It is behind the
-key `driver_steps` (`timing.driver_steps`, off by default). `flowcmd` starts it through
+key `driver_steps` (`timing.driver_steps`, on by default). `flowcmd` starts it through
 `conductlaunch` when a flow gets its kind. A SIMPLE flow goes to `conductsimple` (Story 15). These
 are the stages of a COMPLEX flow:
 
@@ -43,6 +43,10 @@ Rules:
   only when its journal has not finished (`designstart.finished`).
 - It never guesses a file (open question 7): a session that ends with no result line or with no
   file gets one driver question with fixed text and ids only.
+- A flow that no chat watches still ends (Story 14): each pass of an active flow runs
+  `qnudge.unwatched`. With no live `flow next` and no watch in the watch gap, it starts the
+  timer of the head question, and the sweep takes its recommendation at the deadline. A question
+  with no recommendation waits for the user.
 - A design session that handed a long usage limit to the agent (`limit.handled_by = agent`) is
   not lost: the conductor asks no question and waits for its resume after the reset.
 - The stop path writes the record `stopped`, releases the claim and the lease, and only then
@@ -50,8 +54,9 @@ Rules:
 
 Layer: it imports `changeapply`, `common`, `conductlaunch`, `conductlease`, `conductprompt`,
 `conductrec`, `conductsimple`, `conductstory`, `decide`, `design`, `designsession`, `designstart`,
-`epicexplain`, `flowcmd`, `flowdone`, `flows`, `guard`, `jobs`, `questions`, `simplestory`, `watch`
-and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start it through `conductlaunch`.
+`epicexplain`, `flowcmd`, `flowdone`, `flows`, `guard`, `jobs`, `qnudge`, `questions`,
+`simplestory`, `watch` and `watchdogjob`. Only `cli` imports it; `flowcmd` and the watchdog start
+it through `conductlaunch`.
 """
 import contextlib
 import io
@@ -63,7 +68,7 @@ import time
 from . import (
     changeapply, common, conductlaunch, conductlease, conductprompt, conductrec, conductsimple,
     conductstory, decide, design, designsession, designstart, epicexplain, flowcmd, flowdone, flows,
-    guard, jobs, questions, simplestory, watchdogjob)
+    guard, jobs, qnudge, questions, simplestory, watchdogjob)
 from .watch import answer_pending
 
 LABEL = conductrec.LABEL        # the claim and lease label of the conductor: `driver`
@@ -207,6 +212,7 @@ class Conductor:
         rec = conductrec.read(self.flow) or conductrec.update(self.flow)
         if rec['state'] in conductrec.FINAL:
             return self.result(rec['state'])
+        qnudge.unwatched(self.flow)  # no chat watches: the timer of the head runs all the same
         if simplestory.is_simple(info):
             return conductsimple.conduct(self, rec, info)
         if rec.get('ask'):

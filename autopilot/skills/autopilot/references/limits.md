@@ -360,8 +360,7 @@ unchecked task whenever it is started again. `AP resume <session>` keeps the
 arguments, so a v1.7.0-windows.6 runner can also continue the interrupted
 session.
 In a flow, arm the wake-up for the reset in this case too ("Wake the Chat
-at the Reset" above). A worker never waits for a limit: it hands off its
-session (`worker.md`).
+at the Reset" above).
 
 ## Planning Sessions
 

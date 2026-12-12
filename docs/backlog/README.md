@@ -85,6 +85,18 @@ Persistent ralphex session resume is a cross-repository dependency, not complete
   A stopped fix model can leave a merge open, and the new plan starts on top of it.
 - [Show the flow live in the orchestrator chat, for each host](20261210-autopilot-live-flow-view-in-chat.md) (P2).
   One snapshot feeds a Claude Code mod, a live Orca board, a Codex status line and `AP flow top`, with no model tokens.
+- [Remove the worker-path code of the driver and the value `off` of `driver_steps`](20261211-autopilot-remove-the-worker-path-code.md) (P3).
+  Story 14 turned the driver on by default; only the tests of the old worker path use `off` now.
+- [Let the conductor continue a flow that `flow rebuild` made from the branches](20261211-autopilot-rebuild-has-no-conductor.md) (P3).
+  A rebuild with no mirror writes no conductor record, so `flow recover` gives worker items again.
+- [Let the conductor continue a flow that autopilot 2.1.0 started](20261212-autopilot-adopt-a-flow-from-2-1-0.md) (P3).
+  A flow from before the upgrade has no conductor record, so the chat runs its stories by hand.
+- [Start the conductor again for a story that the user queues after the conductor ended](20261211-autopilot-requeue-after-the-conductor-ended.md) (P3).
+  A `done` conductor record never starts again, so a failed story queued later has no conductor.
+- [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
+  The conductor starts an epic only from a task, so `autopilot-design --convert` ends with a ready file and no flow.
+- [Rewrite the body of the autopilot README for the driver](20261211-autopilot-readme-describes-workers.md) (P2).
+  Story 8 adds only the release text, and the README still describes the worker subagents of 2.1.0.
 
 ## Later (`worth: later`)
 

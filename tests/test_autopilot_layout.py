@@ -310,7 +310,7 @@ class DocsMatchTheDriver(unittest.TestCase):
 
     def test_the_orchestrator_skill_links_its_new_references(self):
         text = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
-        for name in ('orchestrator.md', 'worker.md', 'backlog.md', 'docs-layout.md'):
+        for name in ('orchestrator.md', 'backlog.md', 'docs-layout.md'):
             self.assertIn(f'`references/{name}`', text)
 
     def test_each_line_of_the_code_layout_imports_only_from_the_lines_below(self):
@@ -466,20 +466,20 @@ def package_imports():
 
 
 class RouteAgentDocs(unittest.TestCase):
-    """The orchestrator, worker and driver references describe `AP route-agent`."""
+    """The driver reference describes `AP route-agent`. The orchestrator starts no worker (Story
+    14), so it names the route of the decision model instead."""
 
     def text(self, name):
         return (SKILLS / 'autopilot/references' / name).read_text(encoding='utf-8')
 
-    def test_the_orchestrator_and_the_driver_name_the_command_and_its_flags(self):
-        for name in ('orchestrator.md', 'driver.md'):
-            text = self.text(name)
-            with self.subTest(doc=name):
-                self.assertIn('route-agent', text)
-                for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
-                    self.assertIn(flag, text)
-                for value in ('watch', 'plan', 'run', 'review'):
-                    self.assertIn(value, text)
+    def test_the_driver_names_the_command_and_its_flags(self):
+        text = self.text('driver.md')
+        self.assertIn('route-agent', text)
+        for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
+            self.assertIn(flag, text)
+        for value in ('watch', 'plan', 'run', 'review'):
+            self.assertIn(value, text)
+        self.assertNotIn('route-agent', self.text('orchestrator.md'))
         parser = subparsers(build_parser())['route-agent']
         flags = {o for a in parser._actions for o in a.option_strings}
         for flag in ('--flow', '--role', '--type', '--brief-file', '--host'):
@@ -489,27 +489,21 @@ class RouteAgentDocs(unittest.TestCase):
         parser = subparsers(build_parser())['route-agent']
         action = next(a for a in parser._actions if '--type' in a.option_strings)
         self.assertEqual(sorted(action.choices), ['plan', 'review', 'run', 'watch'])
-        self.assertIn('watch|plan|run|review', self.text('orchestrator.md'))
         self.assertIn('watch\\|plan\\|run\\|review', self.text('driver.md'))
 
-    def test_the_orchestrator_says_how_the_start_uses_the_route(self):
-        text = self.text('orchestrator.md')
-        self.assertIn('briefs/<label>.md', text)
-        self.assertIn('never a story id', text.replace('\n', ' '))
-        self.assertIn('There is no cache', text.replace('\n', ' '))
-        self.assertNotIn('first brief decides', text.replace('\n', ' '))
-        self.assertIn('--timeout 60', text)
-        self.assertIn('does not apply', text.replace('\n', ' '))
+    def test_the_orchestrator_names_the_route_of_each_decision_model(self):
+        text = ' '.join(self.text('orchestrator.md').split())
+        self.assertIn('with no cache between starts', text)
+        self.assertIn('"Routing of a Decision Model" in `driver.md`', text)
+        self.assertNotIn('briefs/<label>.md', text)
+        self.assertNotIn('first brief decides', text)
+        self.assertIn('--timeout 60', text)  # the watcher of a host with no background command
 
-    def test_the_watch_rule_is_in_the_three_references(self):
-        for name in ('orchestrator.md', 'worker.md', 'driver.md'):
+    def test_the_watch_rule_is_in_the_references(self):
+        for name in ('orchestrator.md', 'driver.md'):
             with self.subTest(doc=name):
                 text = self.text(name).replace('\n', ' ')
                 self.assertIn('watch', text)
-        worker = self.text('worker.md').replace('\n', ' ')
-        self.assertIn('type `watch`', worker)
-        self.assertIn('AP next <session> --worker <label>', worker)
-        self.assertIn('never polls in short chunks', worker)
         driver = self.text('driver.md')
         self.assertIn('`haiku`', driver)
         self.assertIn('gpt-6-luna', driver)
@@ -517,13 +511,16 @@ class RouteAgentDocs(unittest.TestCase):
 
 # what each item of `flow recover` can ask for; recover.py and recovertext.py write these words
 RECOVER_ACTIONS = ('finish-op', 'watch', 'resume', 'continue', 'new-worker', 'blocked')
-RECOVER_WORDS = {'start worker': 'start worker <label> with this brief',
-                 'lives: send it this brief': 'worker <label> lives: send it this brief',
-                 'was silent since the account change':
-                 'worker <label> was silent since the account change',
-                 'run here': 'run here',
-                 'start no new worker': '<N> restarts: start no new worker',
-                 'has no work left': 'worker <label> has no work left'}
+# the actions of the old worker path only (`driver_steps = off`, backlog item
+# 20261211-autopilot-remove-the-worker-path-code.md): no reference documents them
+WORKER_ACTIONS = ('new-worker',)
+# the texts of `flow recover` that a chat meets with the conductor (Story 14), and where the code
+# writes each one
+RECOVER_WORDS = {'run here': 'recovertext.py', 'nothing to recover': 'recovertext.py',
+                 'its conductor runs it': 'recover.py', 'its conductor stopped': 'recover.py'}
+# the texts for a chat worker of the old path: the orchestrator names none of them
+WORKER_WORDS = ('start worker', 'lives: send it this brief', 'was silent since the account change',
+                'start no new worker', 'flow release')
 
 
 class RecoveryDocs(unittest.TestCase):
@@ -552,23 +549,26 @@ class RecoveryDocs(unittest.TestCase):
             self.assertIn('no commit, no rebase and no plan edit', body)
             self.assertIn('exact resume lost: ', body)
 
-    def test_the_orchestrator_restarts_a_worker_with_flow_recover(self):
-        body = self.section('orchestrator.md', '## Restart a Worker')
-        self.assertIn('Run `AP flow recover --flow <flow>`', body)
-        self.assertIn('Write no brief by hand', body)
+    def test_the_orchestrator_recovers_the_flow_with_flow_recover(self):
+        body = self.section('orchestrator.md', '## Recover the Flow')
+        self.assertIn('`AP flow recover --flow <flow>` reads the state and changes nothing', body)
+        self.assertIn('Write no command by hand', body)
         self.assertIn('exact resume lost: <reason>', body)
+        self.assertIn('run `AP flow conduct --flow <flow>` in the background', body)
         self.assertNotIn('flow status', body)
         self.assertIn('| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`',
                       self.section('orchestrator.md', '## Watch the Flow'))
 
     def test_the_orchestrator_knows_every_text_of_flow_recover(self):
-        code = ''.join((PACKAGE / name).read_text(encoding='utf-8')
-                       for name in ('recover.py', 'recovertext.py'))
-        body = self.section('orchestrator.md', '## Restart a Worker')
-        for word, documented in RECOVER_WORDS.items():
+        body = self.section('orchestrator.md', '## Recover the Flow')
+        for word, module in RECOVER_WORDS.items():
             with self.subTest(word=word):
-                self.assertIn(word, code)
-                self.assertIn(f'`{documented}`', body)
+                self.assertIn(word, (PACKAGE / module).read_text(encoding='utf-8'))
+                self.assertIn(word, body)
+        text = self.text('orchestrator.md')
+        for word in WORKER_WORDS:
+            with self.subTest(word=word):
+                self.assertNotIn(word, text, 'a text of the old worker path')
 
     def test_recovery_md_has_every_action_of_flow_recover(self):
         code = (PACKAGE / 'recover.py').read_text(encoding='utf-8')
@@ -578,9 +578,13 @@ class RecoveryDocs(unittest.TestCase):
         for action in RECOVER_ACTIONS:
             with self.subTest(action=action):
                 self.assertIn(f"'{action}'", code)
-                self.assertIn(f'`{action}`', body)
+                if action in WORKER_ACTIONS:
+                    self.assertNotIn(f'`{action}`', body)
+                else:
+                    self.assertIn(f'`{action}`', body)
         table = self.section('recovery.md', '## Flows, Workers and Conflicts')
-        for problem in ('JSON summary', '`LOST session`', '`NO WORKER` or `QUIET WORKER`'):
+        for problem in ('The chat ends while the flow runs', '`LOST session`',
+                        '`NO WORKER` or `QUIET WORKER`'):
             row = next(r for r in self.text('recovery.md').splitlines()
                        if r.startswith('|') and problem in r)
             with self.subTest(problem=problem):
@@ -599,16 +603,18 @@ class RecoveryDocs(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertIn(f'`{key}`', driver)
 
-    def test_the_worker_reads_every_line_of_the_brief(self):
+    def test_the_brief_names_no_reference_and_no_agent(self):
+        # the brief of the old worker path keeps its facts; its reference file is gone (Story 14)
         from autopilot_driver import recoverbrief
+        source = inspect.getsource(recoverbrief)
         names = re.findall(r"\('([a-z ]+)', ", inspect.getsource(recoverbrief.brief))
         self.assertIn('open questions', names)
-        body = self.section('worker.md', '## After a Kill')
-        self.assertIn('Run `AP flow recover --flow <flow>`', body)
-        self.assertIn('a run or a plan session', body)
-        for name in names:
-            with self.subTest(line=name):
-                self.assertIn(f'`{name}`', body)
+        self.assertNotIn('agent type', names)
+        for words in ('references/', 'agent_type', 'autopilot:'):
+            with self.subTest(words=words):
+                self.assertNotIn(words, source)
+        body = self.section('monitoring.md', '### A Lost Supervisor')
+        self.assertIn('`AP resume <session>` takes a run or a plan session', body)
 
     def test_resume_takes_a_plan_session_in_the_control_reference(self):
         body = ' '.join(self.text('control.md').split())
@@ -842,14 +848,14 @@ class AccountSwitchDocs(unittest.TestCase):
                               ' '.join(self.text(name).split()))
 
     def test_after_a_change_nobody_waits_for_the_old_reset(self):
-        for name in ('orchestrator.md', 'recovery.md', 'worker.md', 'control.md'):
+        for name in ('orchestrator.md', 'recovery.md', 'control.md'):
             body = self.section(name, '## After an Account Change')
             with self.subTest(file=name):
                 self.assertRegex(body, 'Do not wait for the reset of the old account')
                 if name != 'control.md':  # it sends a long limit to the line of the block
                     self.assertIn('does not move by itself', body)
                     self.assertIn('`AP resume <session>`', body)
-        for name in ('recovery.md', 'worker.md', 'control.md'):
+        for name in ('recovery.md', 'control.md'):
             with self.subTest(file=name):
                 self.assertRegex(self.section(name, '## After an Account Change'),
                                  'Do not run [^.]*`AP resume`[^.]* that the driver moves')
@@ -859,8 +865,6 @@ class AccountSwitchDocs(unittest.TestCase):
                       self.section('orchestrator.md', '## Watch the Flow'))
 
     def test_the_watcher_of_a_session_follows_its_new_id(self):
-        self.assertIn('AP next <new id> --worker <label> --catch-up',
-                      self.section('worker.md', '## After an Account Change'))
         self.assertIn('AP next <new id> --catch-up',
                       self.section('control.md', '## After an Account Change'))
 
@@ -1025,8 +1029,10 @@ class AnyTerminalAndHost(unittest.TestCase):
         for path in sorted(SKILLS.rglob('*.md')):
             for name in host_tools(path.read_text(encoding='utf-8'), code):
                 used.setdefault(name, path.relative_to(SKILLS).as_posix())
-        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'SendMessage',
-                         'run_in_background'}, set(used))
+        # no `SendMessage` since Story 14: no chat continues a worker subagent
+        self.assertLess({'Agent', 'AskUserQuestion', 'Bash', 'CronDelete', 'run_in_background'},
+                        set(used))
+        self.assertNotIn('SendMessage', used)
         for name, path in sorted(used.items()):
             with self.subTest(tool=name, named_in=path):
                 self.assertTrue(any(re.search(rf'\b{name}\b', row) for row in rows),
@@ -1074,16 +1080,13 @@ class AnyTerminalAndHost(unittest.TestCase):
 REPORTS = {
     'Explanation of an epic (design) or a plan': (
         ('orchestrator.md', '## The Design-Review Question'),
-        ('worker.md', '## SIMPLE Worker'),
-        ('worker.md', '## Design Worker'),
         ('driver.md', '### The Conductor'),
         ('driver.md', '### The SIMPLE Stages'),
-        ('../../autopilot-design/SKILL.md', '## Step 4 — The Draft'),
-        ('../../autopilot-design/SKILL.md', '## Step 5 — Write and Check the Epic')),
+        ('../../autopilot-design/SKILL.md', '## Step 2 — Watch the Design Stage')),
     'Final report': (
         ('orchestrator.md', '## End the Flow'),
         ('../SKILL.md', '## Step 6 — Report'),
-        ('../../autopilot-design/SKILL.md', '## Step 6 — Design Review and Hand-Over'),
+        ('../../autopilot-design/SKILL.md', '## Step 3 — End the Flow'),
         ('../../autopilot-plan/SKILL.md', '## Step 6 — Hand Over'),
         ('../../autopilot-run/SKILL.md', '## Step 5 — Final Report')),
     'Report of a setup': (
@@ -1122,8 +1125,8 @@ FINAL_REPORT = (
     '| Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |',
     '| Step | Model and effort | Chosen by |',
     '| Story | State | Plan | Pull request | Depends on |',
-    '## Subagents',
-    '| Role | Type | Model | Effort | Chosen by |',
+    '## Decision models',
+    '| Event | Story | Model | Effort | Chosen by |',
     '## Backlog items added',
     '## 3. Open items')
 
@@ -1235,7 +1238,8 @@ class ReportStyle(unittest.TestCase):
                       '"autopilot, not asked"', '"autopilot, no reply in <N> min"',
                       '"agent, trivial"', '"model router"', '"plan runner"', '"⚠ review"',
                       'the task as the user gave it, and the plan file path',
-                      'One row for each entry of `subagents`', 'One line per item of `backlog`',
+                      'One row for each entry of `decision_starts`',
+                      'One line per item of `backlog`',
                       'Only items that need the user'):
             with self.subTest(field=field):
                 self.assertIn(field, text)
@@ -1331,6 +1335,518 @@ class InstallDocWindowsRows(unittest.TestCase):
         self.assertIn('```powershell', note)
         for row in self.windows_rows():
             self.assertIn('Windows PowerShell Commands', row)
+
+
+# the docs with no text of the old worker path (Story 14), from the folder of the skills. Each task
+# of the story adds the files that it cleans
+# the references of task 5 of the story, which name no worker at all
+NO_WORKER_DOCS = ('hosts.md', 'control.md', 'plan-revision.md', 'response-times.md', 'reviews.md',
+                  'report.md')
+GUARDED = ('autopilot/references/orchestrator.md', 'autopilot/references/monitoring.md',
+           'autopilot/references/recovery.md', 'autopilot/references/limits.md',
+           'autopilot/references/driver.md',
+           'autopilot/SKILL.md', 'autopilot-plan/SKILL.md', 'autopilot-run/SKILL.md',
+           *(f'autopilot/references/{name}' for name in NO_WORKER_DOCS),
+           'autopilot-design/SKILL.md', 'autopilot-design/references/design-format.md',
+           'autopilot-design/references/decision-model.md',
+           'autopilot/references/docs-layout.md', 'autopilot/references/preflight.md',
+           'autopilot/references/backlog.md', 'autopilot/references/plan-check.md',
+           'autopilot/references/windows.md',
+           *sorted(path.relative_to(SKILLS).as_posix()
+                   for path in (SKILLS / 'autopilot-setup').glob('**/*.md')))
+# a text that sends a worker to run a story step, write the epic or relay a plan prompt of an epic
+# flow, and the switch that keeps that path for its tests only
+WORKER_PHRASES = ('WORKER NEEDED', 'Story Worker', 'Design Worker', 'Final Worker', 'SIMPLE Worker',
+                  'The Handoff', 'Restart a Worker', 'Route the Worker', 'story-worker',
+                  'driver_steps = off')
+GONE_RE = re.compile(r'\bno longer\b', re.I)  # a line that says that the old line is gone
+
+
+def worker_texts(text):
+    """(line number, phrase) for each phrase of the old worker path in the text, in any case. A
+    `WORKER NEEDED` on a line that says that it no longer exists does not count."""
+    return [(n, phrase) for n, line in enumerate(text.splitlines(), 1) for phrase in WORKER_PHRASES
+            if phrase.lower() in line.lower()
+            and not (phrase == 'WORKER NEEDED' and GONE_RE.search(line))]
+
+
+class WorkerPathGuard(unittest.TestCase):
+    """No guarded doc tells a worker to run a story step, write the epic or relay a plan prompt:
+    the conductor does that work (Story 14)."""
+
+    def test_no_guarded_doc_names_the_worker_path(self):
+        for rel in GUARDED:
+            with self.subTest(doc=rel):
+                self.assertEqual(worker_texts((SKILLS / rel).read_text(encoding='utf-8')), [])
+
+    def test_the_guard_finds_each_phrase(self):
+        for phrase in WORKER_PHRASES:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(worker_texts(f'one line\nthen {phrase} here'), [(2, phrase)])
+                # also in a sentence: "a story worker", "the design worker"
+                self.assertEqual(worker_texts(f'then {phrase.lower()} here'), [(1, phrase)])
+
+    def test_the_guard_covers_every_doc_of_the_skills(self):
+        """The "Done when" of Story 14 names every text of the skills and the references."""
+        docs = {path.relative_to(SKILLS).as_posix() for path in SKILLS.glob('*/**/*.md')}
+        self.assertEqual(sorted(docs - set(GUARDED)), [])
+        self.assertEqual(sorted(set(GUARDED) - docs), [])
+        self.assertIn('autopilot-setup/SKILL.md', GUARDED)
+
+    def test_a_line_that_says_the_old_line_is_gone_passes(self):
+        self.assertEqual(worker_texts('The `WORKER NEEDED` line no longer exists.'), [])
+        self.assertEqual(worker_texts('`WORKER NEEDED`\nno longer exists'), [(1, 'WORKER NEEDED')])
+        self.assertEqual(worker_texts('The Handoff no longer exists.'), [(1, 'The Handoff')])
+
+
+class DesignSkillDocs(unittest.TestCase):
+    """The autopilot-design skill starts an epic flow and watches it: the runner writes the epic,
+    and the skill keeps only the epic format, the story rules and the svtlv conversion (Story 14)."""
+
+    def text(self, rel):
+        return (SKILLS / 'autopilot-design' / rel).read_text(encoding='utf-8')
+
+    def flat(self, rel):
+        return ' '.join(self.text(rel).split())
+
+    def headings(self, rel):
+        return [line for line in self.text(rel).splitlines() if line.startswith('## ')]
+
+    def test_the_worker_mode_and_the_self_writing_steps_are_gone(self):
+        skill = self.text('SKILL.md')
+        self.assertEqual(self.headings('SKILL.md'), [
+            '## Modes', '## Paths', '## Step 0 — Setup Gate', '## Step 1 — Start the Flow',
+            '## Step 2 — Watch the Design Stage', '## Step 3 — End the Flow',
+            '## Convert an svtlv Design', '## Rules', '## Output Language'])
+        for gone in ('| Worker |', '| Inline |', 'AP flow claim', 'AP flow handoff',
+                     'AP flow release', 'AP question wait', '--worker', 'epic-draft-',
+                     'Clarifying Questions', 'The Draft', 'Write and Check the Epic',
+                     'Hand-Over', 'handed-off', 'subagent, with a brief', 'driver_steps'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, skill)
+
+    def test_the_template_text_is_gone_from_the_format(self):
+        fmt = self.text('references/design-format.md')
+        for gone in ('## The Template', '## Writing Each Part', '````markdown', '<Epic title>'):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, fmt)
+        self.assertNotIn('Writing Each Part', self.text('references/decision-model.md'))
+        self.assertNotIn('the template', self.text('references/decision-model.md'))
+
+    def test_the_story_format_and_the_conversion_stay(self):
+        self.assertEqual(self.headings('references/design-format.md'), [
+            '## The Required Parts', '## Story Rules', '## The Story Table',
+            '## Convert an svtlv Design'])
+        fmt = self.flat('references/design-format.md')
+        for part in ('`### Story <id> — <title>`', '`**Depends on:**`', '`**Done when:**`',
+                     'about ten tasks or fewer', '<!-- autopilot:steps -->',
+                     'AP design check <file>', 'The waves are then'):
+            with self.subTest(part=part):
+                self.assertIn(part, fmt)
+        convert = self.flat('SKILL.md').split('## Convert an svtlv Design', 1)[1]
+        for part in ('"Convert an svtlv Design" in `design-format.md`', 'AP design check <file>',
+                     'verdict is `ready`', 'format fix', '`AP design review <file>`',
+                     'A converted epic starts no flow yet',
+                     'The design review is new work: follow `preflight.md` first'):
+            with self.subTest(convert=part):
+                self.assertIn(part, convert)
+        model = ' '.join(self.text('references/decision-model.md').split(
+            '\n## Convert an svtlv Design\n', 1)[1].split('\n## ', 1)[0].split())
+        self.assertIn('`AP design review <file>` is in no job', model)
+
+    def test_standalone_starts_the_flow_and_the_chat_watches(self):
+        skill = self.flat('SKILL.md')
+        modes = skill.split('## Modes', 1)[1].split('## Paths', 1)[0]
+        for row in ('| Standalone |', '| Convert |', '| Decision model |'):
+            with self.subTest(row=row):
+                self.assertEqual(modes.count(row), 1)
+        for part in ('`AP flow start --kind complex --task "<task>"`', '`ralphex --design`',
+                     'The chat is the watcher'):
+            with self.subTest(standalone=part):
+                self.assertIn(part, modes.split('| Standalone |', 1)[1].split('| Convert |')[0])
+        start = skill.split('## Step 1 — Start the Flow', 1)[1].split('## Step 2', 1)[0]
+        self.assertIn('AP flow start --kind complex --task', start)
+        self.assertIn('Start no subagent and no session for the flow', start)
+        watch = skill.split('## Step 2 — Watch the Design Stage', 1)[1].split('## Step 3', 1)[0]
+        for part in ('from "Watch the Flow" to "End the Flow"', '"Relay a Question"',
+                     '"The Design-Review Question"', 'a decision model fixes it (`design-format`)',
+                     '`AP change add`', 'The conductor writes `<flow_dir>/epic-explain.md`'):
+            with self.subTest(watch=part):
+                self.assertIn(part, watch)
+        self.assertIn('The chat writes no draft and no epic', skill)
+
+    def test_the_paths_table_names_files_that_exist(self):
+        paths = self.text('SKILL.md').split('\n## Paths\n', 1)[1].split('\n## ', 1)[0]
+        found = re.findall(r'^\| [^|]+ \| `([^`]+)` \|$', paths, re.M)
+        self.assertIn('references/decision-model.md', found)
+        for rel in found:
+            with self.subTest(path=rel):
+                self.assertTrue((SKILLS / 'autopilot-design' / rel).exists(), rel)
+
+
+class OrchestratorDocs(unittest.TestCase):
+    """The chat starts the flow and only watches it; the conductor does the work (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    SECTIONS = ('## Start the Flow', '## Keep the Base Checkout Clean', '## Safety',
+                '## The Conductor', '## Watch the Flow', '## Relay a Question',
+                '## The Design-Review Question', '## The Decision Model', '## Change Requests',
+                '## Recover the Flow', '## The Wake Path', '## Expired Login',
+                '## After an Account Change', '## Inline Mode', '## End the Flow',
+                '## Stop the Flow', '## Reattach')
+    REMOVED = ('## Start a Worker', '### The Story Worker Agent', '### Route the Worker',
+               '## Restart a Worker', '## The Handoff', '## Parallel Stories')
+
+    def headings(self):
+        return [line for line in self.text('orchestrator.md').splitlines()
+                if line.startswith('#') and not line.startswith('# ')]
+
+    def test_the_sections_are_there_in_order_and_the_worker_sections_are_gone(self):
+        self.assertEqual(self.headings(), list(self.SECTIONS))
+        for heading in self.REMOVED:
+            with self.subTest(heading=heading):
+                self.assertNotIn(f'\n{heading}\n', self.text('orchestrator.md'))
+
+    def test_the_chat_starts_the_flow_and_watches_flow_next(self):
+        intro = ' '.join(self.text('orchestrator.md').split('\n## ', 1)[0].split())
+        for words in ('It starts the flow and then only watches it',
+                      'The chat starts no subagent for the flow',
+                      # the settled answer of Q28
+                      '`flow recover` reports a lost session and a dead conductor, and the '
+                      'watchdog starts the conductor again'):
+            with self.subTest(words=words):
+                self.assertIn(words, intro)
+        start = self.section('orchestrator.md', '## Start the Flow')
+        self.assertIn('records the result once and starts the conductor', start)
+        self.assertIn('The conductor checks the plan and continues from the explanation', start)
+        self.assertIn('Run `AP flow next --flow <flow>` in the background',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+        self.assertIn('The chat has one role: the watcher',
+                      self.section('orchestrator.md', '## Inline Mode'))
+        self.assertNotIn('both roles', self.text('orchestrator.md'))
+
+    def test_the_decision_model_runs_with_no_chat(self):
+        from autopilot_driver import decidejob, decideroute
+        body = self.section('orchestrator.md', '## The Decision Model')
+        for words in ('headless `claude -p` (Claude Code) or `codex exec` (Codex), not a subagent',
+                      'A host with no subagents uses the same CLI of the executor',
+                      'The driver starts it, never the chat',
+                      'The driver routes each start with agrouter',
+                      'The model still runs, so do nothing else'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        for event in sorted(decidejob.EVENTS):
+            with self.subTest(event=event):
+                self.assertIn(f'`{event}`', body)
+        line = decideroute.warning_line(
+            {'flow': '<flow>', 'ref': '<flow>.d<N>', 'event': '<event>'}, '<class>')
+        self.assertIn(line, body)
+
+    def test_the_chat_records_a_change_request(self):
+        from autopilot_driver import changes
+        body = self.section('orchestrator.md', '## Change Requests')
+        self.assertIn('AP change add --flow <flow> [--step <id>] --text "<the request of the user>"',
+                      body)
+        lines = changes.update_lines('<flow>', [
+            {'id': 'c<N>', 'story': '<id>', 'state': 'recorded'},
+            {'id': 'c<N>', 'story': '<id>', 'state': 'applied', 'task': '<n>'},
+            {'id': 'c<N>', 'story': '<id>', 'state': 'refused', 'reason': '<reason class>'}])
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIn(f'| `{line}` |', body)
+        self.assertIn('"Mid-Run Requests" in `control.md`', body)
+        self.assertIn('| `• Change ...`, `✓ Change ...`, `✗ Change ...` | Post it as one line',
+                      self.section('orchestrator.md', '## Watch the Flow'))
+
+    def test_the_skill_runs_the_flow_on_the_driver(self):
+        skill = (SKILLS / 'autopilot/SKILL.md').read_text(encoding='utf-8')
+        front = skill.split('---', 2)[1]
+        self.assertIn('the conductor of the driver does every step with no subagent', front)
+        self.assertNotIn('worker', front)
+        body = skill.split('---', 2)[2]
+        for heading in ('## Step 3 — SIMPLE Path', '## Step 4 — COMPLEX Path'):
+            with self.subTest(step=heading):
+                part = self.section('../SKILL.md', heading)
+                self.assertIn('The conductor', part)
+                self.assertNotIn('worker', part)
+        self.assertIn('a change of the plan goes to `AP change add`',
+                      self.section('../SKILL.md', '## Step 5 — Watch and Relay'))
+        self.assertIn('start no subagent for it', ' '.join(body.split()))
+
+
+class WorkerFilesGone(unittest.TestCase):
+    """The worker brief, the story worker agent and its test are gone (Story 14); each rule that a
+    chat or the driver still needs is in the doc that owns it."""
+
+    GONE = ('autopilot/skills/autopilot/references/worker.md', 'autopilot/agents/story-worker.md',
+            'tests/test_autopilot_story_worker.py')
+    HOST_FILES = {'AGENTS.md', 'CLAUDE.md', 'README.md', 'SKILL.md'}
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def test_the_three_files_are_gone(self):
+        for rel in self.GONE:
+            with self.subTest(path=rel):
+                self.assertFalse((ROOT / rel).exists())
+
+    def test_each_reference_that_a_skill_names_exists(self):
+        names = {path.name for path in SKILLS.glob('*/references/*.md')}
+        skills = sorted(SKILLS.glob('*/SKILL.md'))
+        self.assertEqual(len(skills), 5)
+        for skill in skills:
+            text = skill.read_text(encoding='utf-8')
+            for rel in SKILL_PATH_RE.findall(text):  # a path from the folder of the skill
+                if 'references/' in rel:
+                    with self.subTest(skill=skill.parent.name, path=rel):
+                        self.assertTrue((skill.parent / rel).is_file(), rel)
+            for name in re.findall(r'`([\w-]+\.md)`', text):  # a bare name of a reference
+                if name not in self.HOST_FILES:
+                    with self.subTest(skill=skill.parent.name, name=name):
+                        self.assertIn(name, names)
+
+    def test_the_plan_and_run_skills_have_no_worker_mode(self):
+        for name in ('autopilot-plan', 'autopilot-run'):
+            text = (SKILLS / name / 'SKILL.md').read_text(encoding='utf-8')
+            with self.subTest(skill=name):
+                self.assertNotIn('## Worker Mode', text)
+                self.assertNotIn('--worker', text)
+                self.assertNotIn('flow handoff', text)
+                self.assertIn('(the inline mode of a flow)', ' '.join(text.split()))
+
+    def test_the_run_skill_keeps_the_place_and_the_publish(self):
+        rel = '../../autopilot-run/SKILL.md'
+        place = self.section(rel, '### Where the Run Works')
+        for words in ('`<parent>/workspaces/<repo>/<Summary>`', '`recommended: null`',
+                      '`--branch <name>`', '`use_worktree = true`', '`AP flow cleanup`'):
+            with self.subTest(words=words):
+                self.assertIn(words, place)
+        publish = self.section(rel, '### Publish')
+        for words in ('`AP publish <session> --body-file <file>`', '`draft_reasons`',
+                      '`--mode push`', '`--mode off`', '`--draft`',
+                      '`AP flow publish-choice --flow <flow>`', 'run the same command again'):
+            with self.subTest(words=words):
+                self.assertIn(words, publish)
+        self.assertIn('("Where the Run Works" below)', self.text(rel))
+
+    def test_the_host_reference_names_no_story_agent(self):
+        text = self.text('hosts.md')
+        for words in ('autopilot:story-worker', 'cacheTtl', 'Handoff of a wait'):
+            with self.subTest(words=words):
+                self.assertNotIn(words, text)
+
+
+class HostAndControlDocs(unittest.TestCase):
+    """The host, control, revision, timer, review and report references name the decision model
+    and the change requests, and no worker (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+
+    def lines(self, name, heading):
+        """The text under a heading with its lines (section() gives one line)."""
+        body = self.text(name).partition(f'\n{heading}\n')[2]
+        self.assertTrue(body, f'{name} has no {heading!r}')
+        return re.split(rf'\n#{{1,{len(heading.split()[0])}}} ', body)[0]
+
+    def test_the_docs_name_no_worker(self):
+        for name in NO_WORKER_DOCS:
+            text = self.text(name)
+            for words in ('worker', 'Worker', 'handoff', 'Handoff', 'SendMessage', 'route-agent'):
+                with self.subTest(doc=name, words=words):
+                    self.assertNotIn(words, text)
+
+    def test_the_decision_model_rows_of_hosts_md_have_a_fallback(self):
+        body = self.section('hosts.md', '## The Decision Model')
+        self.assertIn('`hostenv.HOSTS` table', body)
+        self.assertIn('not a subagent', body)
+        # each row has a fallback cell
+        rows = list(fallback_rows(self.lines('hosts.md', '## The Decision Model')))
+        self.assertEqual(len(rows), 3)
+        claude = next(row for row in rows if row.startswith('Claude Code '))
+        codex = next(row for row in rows if row.startswith('Codex '))
+        none = next(row for row in rows if row.startswith('A host with no subagents '))
+        for host in hostenv.HOSTS:  # the command of each row is the `headless` of the table
+            if host.headless:
+                row = claude if host.executor == 'claude' else codex
+                with self.subTest(host=host.name):
+                    self.assertIn(f"`{' '.join(host.headless)}`", row)
+                    self.assertIn(f'`executor = {host.executor}`', row)
+        self.assertIn('The same CLI of the executor: `claude -p` or `codex exec`', none)
+        self.assertIn('The executor of the effective config selects the CLI, not the host of the '
+                      'chat', body)
+
+    def test_hosts_md_has_no_worker_row_and_the_chat_waits(self):
+        text = self.text('hosts.md')
+        for heading in ('## Long Waits of a Worker', '## Waits, Handoffs and Logins'):
+            with self.subTest(gone=heading):
+                self.assertNotIn(f'\n{heading}\n', text)
+        row = next(line for line in text.splitlines() if line.startswith('| Subagents '))
+        self.assertIn('A flow uses no subagent: its conductor runs each step', row)
+        waits = self.section('hosts.md', '## Long Waits of the Chat')
+        for words in ('`flow next`', 'Bash timeout 7200000 ms', 'poll the same process',
+                      '60 when the limit is unknown'):
+            with self.subTest(words=words):
+                self.assertIn(words, waits)
+        table = self.section('hosts.md', '## Waits and Logins')
+        self.assertIn('| Start of a dead conductor ("Recover the Flow" in `orchestrator.md`) | '
+                      'The watchdog starts it again. The chat starts no subagent |', table)
+        self.assertIn('| Long waits | "Long Waits of the Chat" |', table)
+
+    def test_control_md_sends_a_change_of_the_plan_to_a_change_request(self):
+        body = ' '.join(self.section('control.md', '## Mid-Run Requests').split())
+        self.assertIn('a change request (`AP change add`) is the first answer for "Fix X", '
+                      '"Change task N", "skip task N" and "add a task"', body)
+        self.assertIn('The manual path (stop after the task, edit the plan, resume) is only the '
+                      'fallback: for a run with no flow, or when `change add` refuses and names '
+                      'this section', body)
+        table = self.lines('control.md', '## Mid-Run Requests')
+        for ask in ('"Fix X", "change this code"', '"Change task N", "skip task N", "add a task"'):
+            with self.subTest(ask=ask):
+                row = table.split(f'\n| {ask} |', 1)[1].split('\n', 1)[0]
+                self.assertTrue(row.lstrip().startswith('In a flow: `AP change add`'), row)
+                self.assertIn('The fallback:', row)
+        text = self.text('control.md')
+        self.assertNotIn('\n## Flows With Workers\n', text)
+        self.assertIn('| A change of the plan: stop, edit, resume | `AP change add --flow <flow>` '
+                      '("Mid-Run Requests") |', self.section('control.md', '## A Flow'))
+
+    def test_the_decision_model_revises_the_plan_with_the_rules_of_the_file(self):
+        body = ' '.join(self.section('plan-revision.md', '## A Change Request in a Flow').split())
+        for words in ('the decision model revises the plan for a change request at the safe point',
+                      'The rules of this file stay the rules of the model',
+                      '"Event `plan-change`" in `../../autopilot-design/references/'
+                      'decision-model.md`',
+                      'Never uncheck a checked box and never delete finished work',
+                      'A change that loses finished work is refused'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        self.assertTrue((SKILLS / 'autopilot-design/references/decision-model.md').is_file())
+        self.assertIn('## Event `plan-change`', (SKILLS / 'autopilot-design/references/'
+                                                 'decision-model.md').read_text(encoding='utf-8'))
+        manual = ' '.join(self.section('plan-revision.md', '## Changing a Plan During a Run')
+                          .split())
+        self.assertIn('This manual path is the fallback', manual)
+
+    def test_the_queue_timers_belong_to_the_conductor(self):
+        body = ' '.join(self.section('response-times.md', '## The Queue Head Timer').split())
+        self.assertIn('The queue timers belong to the conductor and the driver. The chat only '
+                      'shows each question (`question shown`) and reads the reply', body)
+        rows = self.section('response-times.md', '### Implement Without Asking')
+        self.assertIn('| The conductor | A SIMPLE flow skips the explanation and the question', rows)
+        self.assertIn('The flow waits for this answer.', self.text('response-times.md'))
+
+    def test_the_review_questions_of_a_flow_go_to_the_conductor(self):
+        body = ' '.join(self.section('reviews.md', '## Plan Review').split())
+        for words in ('the conductor answers these questions with no chat',
+                      'a decision model (the event `review-choice`)',
+                      '`AP log --flow <flow> --kind decision --by user --text "rule: '
+                      'skip-plan-review"`'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+
+    def test_the_report_lists_the_decision_model_starts(self):
+        gather = ' '.join(self.section('report.md', '## Gather').split())
+        self.assertNotIn('`subagents`', gather)
+        self.assertIn('`decision_starts`, one entry for each start of a decision model', gather)
+        for field in ('`model`', '`effort`', '`source`'):
+            with self.subTest(field=field):
+                self.assertIn(field, gather.split('`decision_starts`', 1)[1])
+        layout = self.text('report.md').split('\n## Layout\n', 1)[1]
+        part = layout.split('## Decision models\n', 1)[1].split('\n## ', 1)[0]
+        self.assertIn('One row for each entry of `decision_starts`', part)
+        self.assertIn('"None. No decision model started."', part)
+        self.assertIn('## 1. Decided without you', layout)  # the list of the decisions stays
+
+
+class DriverDocs(unittest.TestCase):
+    """driver.md: the key is on by default, no flow has a worker, and the docs of the chat name
+    the decision model and the change requests (Story 14)."""
+
+    text, section = RecoveryDocs.text, RecoveryDocs.section
+    # the texts of the old worker path and of the key off that driver.md no longer has
+    GONE = ('internal switch', 'until Story 14', 'the key off', 'driver_steps = on', 'new-worker',
+            'worker_silent', 'handed off', 'agent type', 'worker brief')
+
+    def test_the_key_is_on_by_default_and_the_conductor_runs_each_flow(self):
+        intro = ' '.join(self.text('driver.md').split('\n## ', 1)[0].split())
+        for words in ('The top-level key `driver_steps` is on by default',
+                      'the driver runs each flow itself, with no worker of the chat',
+                      # the settled answer of Q28
+                      '`flow recover` reports a lost session and a dead conductor, and the '
+                      'watchdog starts the conductor again',
+                      'A flow no longer has the `WORKER NEEDED` line or a worker restart'):
+            with self.subTest(words=words):
+                self.assertIn(words, intro)
+        text = self.text('driver.md')
+        for words in self.GONE:
+            with self.subTest(gone=words):
+                self.assertNotIn(words, text)
+        stages = self.section('driver.md', '### The Story Stages')
+        self.assertIn('`flow recover` reports a lost session and a dead conductor', stages)
+        self.assertIn('No chat starts a worker for it', stages)
+        self.assertIn('`20261211-autopilot-requeue-after-the-conductor-ended.md`', stages)
+        self.assertTrue((ROOT / 'docs/backlog/20261211-autopilot-requeue-after-the-conductor-'
+                         'ended.md').is_file())
+
+    def test_flow_recover_gives_no_worker_item_for_a_flow_of_the_conductor(self):
+        row = next(line for line in self.text('driver.md').splitlines()
+                   if line.startswith('| `flow recover --flow ID'))
+        for words in ('`its conductor runs it`', '`its conductor stopped`',
+                      'reports a lost session and a dead conductor', 'Only the items of the chat '
+                      'stay'):
+            with self.subTest(words=words):
+                self.assertIn(words, row)
+                if words.startswith('`its'):
+                    self.assertIn(words.strip('`'), (PACKAGE / 'recover.py').read_text(
+                        encoding='utf-8'))
+        for words in ('`new-worker`', '`brief`', 'handoff'):
+            with self.subTest(gone=words):
+                self.assertNotIn(words, row)
+
+    def test_the_handoff_is_gone_and_the_ci_wait_belongs_to_the_conductor(self):
+        text = self.text('driver.md')
+        self.assertNotIn('\n## The Handoff\n', text)
+        body = self.section('driver.md', '## The CI Wait')
+        self.assertIn('The conductor reads the checks of the pull or merge request of a story', body)
+        self.assertIn('`flow next` reads no checks', body)
+        # the end stages and recovery.md still point to it
+        self.assertIn('"The CI Wait"', self.section('driver.md', '### The End Stages'))
+        self.assertIn('"The CI Wait" in `driver.md`', self.text('recovery.md'))
+
+    def test_an_epic_does_not_start_with_no_request_tool(self):
+        body = self.section('driver.md', '### The End Stages')
+        for words in ('`design start` (`designstart.start_epic`) refuses a repository with no '
+                      '`gh` or `glab`: the epic needs the request tool at its start',
+                      'An epic does not start with no tool',
+                      'the path with no CI wait and with no pull request runs only when the tool '
+                      'goes away after the start of the epic'):
+            with self.subTest(words=words):
+                self.assertIn(words, body)
+        # the decision of the story: the code keeps the refusal
+        self.assertIn('publish_access(', (PACKAGE / 'designstart.py').read_text(encoding='utf-8'))
+
+    def test_the_docs_name_the_decision_model_and_the_change_requests(self):
+        for name in ('driver.md', 'hosts.md', 'orchestrator.md'):
+            model = self.section(name, '## The Decision Model')
+            for words in ('`claude -p`', '`codex exec`', 'Claude Code', 'Codex', 'no subagents',
+                          'not a subagent'):
+                with self.subTest(doc=name, model=words):
+                    self.assertIn(words, model)
+            change = self.section(name, '## Change Requests')
+            for words in ('AP change add', 'safe point', 'recorded', 'applied', 'refused'):
+                with self.subTest(doc=name, change=words):
+                    self.assertIn(words, change)
+
+    def test_the_commands_of_the_old_path_send_no_flow_to_them(self):
+        rows = {line.split('`')[1].split(' --')[0]: line
+                for line in self.text('driver.md').splitlines()
+                if line.startswith(('| `flow claim', '| `flow release', '| `flow handoff',
+                                    '| `route-agent'))}
+        self.assertEqual(sorted(rows), ['flow claim', 'flow handoff', 'flow release',
+                                        'route-agent'])
+        for command, row in rows.items():
+            with self.subTest(command=command):
+                self.assertTrue('a flow needs no call' in row or 'No flow starts a subagent' in row,
+                                row)
 
 
 class BacklogLinks(unittest.TestCase):

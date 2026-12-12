@@ -93,14 +93,15 @@ def driver_steps(repo=None):
     """True when the driver runs the steps of a flow itself (the conductor of Story 4). repo: the
     repository of the flow; else the one of the current folder (the watchdog runs outside it).
 
-    Open question 19 of the epic, settled: the top-level key `driver_steps` of the autopilot
-    config turns it on. The repository file (`<repo>/.autopilot/config`) wins over the global one
-    (`~/.config/autopilot/config` or AUTOPILOT_CONFIG). Only the value `on` turns it on; a
-    missing key or any other value is off. It is an internal switch, so the config template has
-    no line for it, until Story 14 turns it on by default.
+    The driver runs the steps by default (Story 14). The top-level key `driver_steps` of the
+    autopilot config turns it off only with the value `off` (any case); a missing key or any other
+    value is on. The repository file (`<repo>/.autopilot/config`) wins over the global one
+    (`~/.config/autopilot/config` or AUTOPILOT_CONFIG). The value `off` keeps the old worker path
+    for its tests only, so the config template and the docs have no line for it (backlog item
+    `docs/backlog/20261211-autopilot-remove-the-worker-path-code.md`).
     """
     values = autopilot_config(None, repo)
-    return (values.get('driver_steps') or '').strip().lower() == 'on'
+    return (values.get('driver_steps') or '').strip().lower() != 'off'
 
 
 def load_policy(bad=None):

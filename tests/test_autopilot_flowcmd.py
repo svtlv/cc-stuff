@@ -21,8 +21,9 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from autopilot_driver import (  # noqa: E402
-    cli, common, conductlaunch, conductrec, designstart, flowcmd, flowdone, flows, gate, jobs,
-    layout, questions, sessions, simplestory, supervisor)
+    cli, common, conductlaunch, conductrec, conductwatch, designstart, flowcmd, flowdone, flows,
+    gate, jobs, layout, questions, sessions, simplestory, supervisor)
+import autopilot_ready  # noqa: E402
 import test_autopilot  # noqa: E402  (a module import: its test classes do not run twice)
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 from test_autopilot_flows import DESIGN  # noqa: E402
@@ -32,6 +33,11 @@ from test_autopilot_steps import EpicRepo, SMALL  # noqa: E402
 
 
 class Triage(FlowState):
+    """The triage commands; no conductor starts (SimpleConductor tests the start)."""
+
+    def setUp(self):
+        super().setUp()
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def test_a_flow_without_a_kind_waits_for_triage(self):
         out = self.ap('flow', 'start', '--task', 'build the digest platform')
@@ -102,6 +108,9 @@ class OldRunner(FlowState):
         # the fence says that the runner has the design step; this test needs the real check
         self.env.pop('AUTOPILOT_DESIGN', None)
         self.env['AUTOPILOT_CLI'] = str(self.runner)
+        # no conductor: the gate only (SimpleConductor turns the key on in the repository file,
+        # which wins over this global one)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def install(self, version):
         """The fake runner prints this version; a new size makes the version record stale."""
@@ -271,6 +280,81 @@ class SimpleConductor(OldRunner):
         self.assertEqual(self.gates, [])
         self.assertIs(conductrec.owns(flow, False), True)
 
+    def test_a_kind_call_after_a_stop_before_the_record_starts_the_conductor(self):
+        flow = self.pending()
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        (common.flow_dir(flow) / conductrec.RECORD).unlink()  # the stop came before the record
+        self.launched.clear()
+        out = self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+        self.assertEqual(self.launched, [(flow, 'flow-kind')])
+        self.assertEqual((out['kind'], out['conductor']['by']), ('simple', 'flow-kind'))
+        self.assertIsNotNone(conductrec.read(flow))
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple', code=1)  # a record: no retry
+        self.run_here('flow', 'kind', '--flow', flow, '--kind', 'complex', code=1)  # another kind
+        self.assertEqual(len(self.launched), 1)
+
+    def test_the_watchdog_is_asked_for_before_the_flow_is_made(self):
+        """A stop right after the one write of flow.json still finds a watchdog: it was asked
+        for first, and it stays 30 minutes without work."""
+        seen = []
+
+        def asked(sdir):
+            seen.append((Path(sdir).name, Path(sdir).exists()))
+        with unittest.mock.patch.object(flowcmd.watchdogjob, 'session_start', side_effect=asked):
+            self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        self.assertEqual(seen[0], (flow, False))  # the flow folder does not exist yet
+        self.assertEqual(len(seen), 3)  # before the flow, after it, and in the conductor start
+
+    def test_a_stop_after_the_flow_is_made_leaves_a_lost_conductor(self):
+        """flow start --kind keeps the launch intent in its first write: a stop right after it
+        leaves a flow that the watchdog gives a record and a conductor."""
+        calls = []
+
+        def second_call_stops(sdir):
+            calls.append(sdir)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+        with unittest.mock.patch.object(flowcmd.watchdogjob, 'session_start',
+                                        side_effect=second_call_stops):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        info = flows.load_flow(flow)
+        self.assertIs(info['conduct'], True)  # the launch intent is in the first write
+        self.assertEqual(self.launched, [])
+        self.assertEqual(conductwatch.record_flows(), [flow])
+        self.assertIsNotNone(conductwatch.work_left(flow)[1])
+        self.assertIsNotNone(conductrec.read(flow))
+
+    def test_a_stop_before_the_record_leaves_the_intent_for_the_watchdog(self):
+        """The stop comes after the one write of flow.json and before conductor.json: the
+        watchdog reads `conduct` and makes the record."""
+        with unittest.mock.patch.object(flowcmd, 'note_conductor', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_here(*self.starts()[0][1])
+        [flow] = [p.name for p in (self.state / 'flows').iterdir()]
+        self.assertIsNone(conductrec.read(flow))
+        self.assertEqual(conductwatch.record_flows(), [flow])
+        self.assertIsNotNone(conductwatch.work_left(flow)[1])
+        self.assertIsNotNone(conductrec.read(flow))
+
+    def test_a_kind_call_on_a_flow_of_the_worker_path_starts_no_conductor(self):
+        """A flow of autopilot 2.1.0 has a kind and no record, but its stories run: a retry
+        must not start a second design beside them."""
+        for field, value in (('steps', {'1': {'state': 'running'}}),
+                             ('workers', {'w1': {'state': 'active'}})):
+            with self.subTest(field=field):
+                flow = self.pending()
+                self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple')
+                (common.flow_dir(flow) / conductrec.RECORD).unlink()
+                with flows.edit_flow(flow) as info:
+                    info[field] = value
+                self.launched.clear()
+                self.run_here('flow', 'kind', '--flow', flow, '--kind', 'simple', code=1)
+                self.assertEqual(self.launched, [])
+                self.assertIsNone(conductrec.read(flow))
+
     def test_the_key_off_starts_nothing(self):
         self.key('off')
         for name, argv in self.starts():
@@ -421,6 +505,7 @@ class DesignReviewFlow(EpicRepo):
     def setUp(self):
         super().setUp()
         self.write(DESIGN, SMALL)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the design worker path
         self.flow = self.ap('flow', 'start', '--kind', 'complex', '--task',
                             'build the digest platform')['flow']
         # the flow folder holds the file that the "Explain the epic" step of the design worker writes
@@ -621,7 +706,7 @@ class RecoverCommand(FlowState):
             f'flow {flow} · simple · stage plan · 1 to recover',
             f'1. RESUME (plan): session {lost} is lost (its supervisor is gone, status running)',
             '   start worker simple-1 with this brief:',
-            '     worker: simple-1 (role: simple); follow references/worker.md',
+            '     worker: simple-1 (role: simple)',
             f'     flow: {flow}: add caching',
             f'     env: AUTOPILOT_STATE_DIR={self.state}',
             f"     safety: {' '.join(layout.SAFETY_RULES)}",
@@ -810,6 +895,7 @@ class WithRunner(unittest.TestCase):
     def setUp(self):
         test_autopilot.AutopilotDriver.setUp(self)
         default_policy(self)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the chat runs the sessions
 
     drive = test_autopilot.AutopilotDriver.drive
     wait = test_autopilot.AutopilotDriver.wait

@@ -199,17 +199,19 @@ class Next(LostCase):
         w = watch.watch_status(sdir)
         self.assertEqual((w['resumed_as'], w['resume']), (None, None))
 
-    def test_the_worker_reference_has_each_line(self):
-        doc = ' '.join((ROOT / 'autopilot/skills/autopilot/references/worker.md').read_text(
+    def test_the_monitoring_reference_has_each_line(self):
+        doc = ' '.join((ROOT / 'autopilot/skills/autopilot/references/monitoring.md').read_text(
             encoding='utf-8').split())
+        part = doc.partition('### A Lost Supervisor')[2].partition(' ## ')[0]
         for out in ({'resume': 'AP resume <session>'}, {'resumed_as': '<new session>'},
                     {'resume_problem': '<reason>'}, {'no_resume': '<reason>'}):
-            [line] = watch.loss_lines(dict(out, status='stopped'), '<label>')
+            [line] = watch.loss_lines(dict(out, status='stopped'))
             first = line.partition(', then ')[0].partition(': run AP next')[0]
             with self.subTest(line=first):
-                self.assertIn(f'| `{first}` |', doc)
+                self.assertIn(f'| `{first}` |', part)
         self.assertIn('Run it at once. Then watch the session that it returns: '
-                      '`AP next <new session> --worker <label>`', doc)
+                      '`AP next <new session>`', part)
+        self.assertIn('("A Lost Supervisor" below)', doc)
 
 
 class WatchStatus(LostCase):

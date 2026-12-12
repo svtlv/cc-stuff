@@ -24,7 +24,7 @@ the details of the same points.
 
 | Report | Style | Made in |
 |---|---|---|
-| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `worker.md`, `driver.md`, `../../autopilot-design/SKILL.md` |
+| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `driver.md`, `../../autopilot-design/SKILL.md` |
 | Final report | `explain-summarize`, inside the parts of "Layout" below. "Decided without you" stays first | `orchestrator.md`, `../SKILL.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `../../autopilot-run/SKILL.md` |
 | Report of a setup | `explain-summarize` | `preflight.md`, `../../autopilot-setup/SKILL.md`, `../../autopilot-setup/references/final-check.md` |
 | Report of a failure or a recovery | `explain-summarize` | `recovery.md` |
@@ -68,16 +68,13 @@ during the session: time, `section`, `phase`, `task`, `model`, `how`,
 `fallback`); the full decision log in time order; `without_user`, every
 decision that the user did not make (by `auto`, `agent`, `autopilot`,
 `agrouter` or `ralphex`; user answers, notes, account changes, wake-ups and
-`subagents` entries are not in it);
+route lines are not in it);
 `timeouts`, the subset taken on a timeout; `switches`, one entry for each
 change of the chat account (`t`, `old`, `new`, `stage`, `story` and, in
 `sessions`, the last `outcome` of each session that it touched);
 `waits`, one entry for each wake-up that a usage limit armed (`reason`,
 `armed`, `fired`, `waited_min`; `fired` and `waited_min` are null for one
 that did not fire);
-`subagents`, one entry for each worker start that `AP route-agent` decided
-(`role`, `type`, `host`, `model`, `effort`, `source`, `reason`; agrouter is
-asked each time, so there is no cache);
 `decision_starts`, one entry for each start of a decision model, oldest first
 (`time`, `decision`, `event`, `story`, `session`, `host`, `model`, `effort`,
 `source`, `reason`, `reused`; a `model` or `effort` that agrouter did not
@@ -85,7 +82,7 @@ choose is the text `host default`, not null);
 and, on the run's branch, the commits and a diffstat against the default
 branch. Also read the final plan file (it may have moved to `<plans_dir>/completed/`).
 
-A flow with workers adds four fields; they are empty or null for a SIMPLE
+A flow adds these fields. `design` is null and `steps` is empty for a SIMPLE
 flow:
 
 | Field | Holds |
@@ -204,22 +201,17 @@ For a COMPLEX flow, first give the stories as a table from `steps`:
 Name each story with its ID and title (`Story 3: UserService`). Then give
 the task table of each story under a line `**Story 3: UserService**`.
 
-## Subagents
-One row for each entry of `subagents`, oldest first:
-| Role | Type | Model | Effort | Chosen by |
-"Chosen by" is "agrouter" for `source` `agrouter`, "rule (watch worker)"
-for `rule`, and "host default" when `source` is `host-default`. A null
-`model` or `effort` is "host default". Add the `reason` when it is set.
-
-Add one row for each entry of `decision_starts` to the same table, after
-the rows of `subagents`. Role is "decision model" and Type is the `event`.
+## Decision models
+One row for each entry of `decision_starts`, oldest first:
+| Event | Story | Model | Effort | Chosen by |
+Event is the `event`, and Story is the `story` ("flow" when it is null).
 Model and Effort are the values of the entry (`host default` is already
 text there). "Chosen by" depends on `source`: "agrouter" for `agrouter`
 (a `reused` start says "agrouter, same route as the first start"); "host
 default, because agrouter failed" and the `reason` for `default`; "rule (no
 router in this repository)" for `rule`. A `default` start also sent one `⚠`
-line to the chat, so it is no surprise to the user. When both lists are
-empty, write "None. No worker or decision model was routed."
+line to the chat, so it is no surprise to the user. When the list is empty,
+write "None. No decision model started."
 
 ## Backlog items added
 One line per item of `backlog`: `- [<title>](<file>) (<worth>, <priority>)`,
@@ -241,7 +233,7 @@ Do not add other sections. A part of the Explanation that needs a heading gets
 `####`. Problems that autopilot solved are already
 rows in "Decided without you". Routine restarts need only a count in the
 **Result** line when there are any. Give the executor and models used
-only in the task and step tables and in the "Subagents" section.
+only in the task and step tables and in the "Decision models" section.
 
 ## Delivery
 

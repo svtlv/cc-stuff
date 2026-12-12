@@ -74,6 +74,7 @@ These conventions apply to all skills in this repo:
 - **Progressive disclosure:** `SKILL.md` covers the workflow; `references/` files contain detailed API docs, patterns, and examples
 - **User-invoked skills:** Include `argument-hint` and `allowed-tools` for Claude slash commands; Codex uses `$skill-name` and its available tools. Keep shared instructions usable without Claude's Skill or AskUserQuestion tools. Store version information under `metadata`.
 - **Reports (autopilot):** Link each report for the user to "Reports for the User" in `report.md`. Add a new report to that table and to `REPORTS` in `tests/test_autopilot_layout.py`.
+- **Worker guard (autopilot):** Add each new `.md` under `autopilot/skills/` to `GUARDED` in `tests/test_autopilot_layout.py`. No guarded doc names the old worker path (`WORKER_PHRASES` there): the conductor runs each step.
 - **Host capabilities:** Resolve helper paths from the active skill location. Use host-native shell, file, question, and asynchronous-process tools; do not assume Claude background-task notifications exist in Codex.
 
 ## Plugin Naming
@@ -137,6 +138,7 @@ A skill helper script starts as one file. When it grows large, turn it into a pa
 ## Autopilot Test Isolation
 
 - A test that starts a real supervisor or a real conductor (`AP flow conduct`, `conductlaunch.start`) sets `AUTOPILOT_LAUNCH_METHOD=popen`. This test-only hook forces the plain start, so no test calls a real `launchctl` or `systemd-run`. A test that kills such a process keeps its `Popen` handle and waits for it: an unreaped process still looks alive to a pid check, so the watchdog never restarts it.
+- The driver runs the steps of a flow by default, so `flow start --kind` and `flow kind` start a real conductor. A test of the old worker path sets `driver_steps = off` in its own config (`autopilot_ready.driver_off`). So does a subprocess test that only reads the flow file. An in-process test fakes `conductlaunch.start`.
 - A test uses its own temporary state folder. It never sets, changes or deletes the live `AUTOPILOT_STATE_DIR` or `~/.local/state/autopilot`.
 - A test never reads the real home folder, `~/.claude.json` or a login. `tests/temp_home.py` gives the test process and its children a temporary `HOME` and removes `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `AUTOPILOT_SESSION`. Import it before the driver. `tests/autopilot_fence.py` imports it, so each autopilot test module has it, also when it runs alone. Add the import to a test file that has no fence and starts a host CLI.
 - The driver mirrors its state into `<git common dir>/autopilot-mirror/`. The test-only variable `AUTOPILOT_MIRROR_FENCE` limits the mirror to the Git folders below its folder.

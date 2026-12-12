@@ -360,9 +360,9 @@ class SafetyRules(unittest.TestCase):
         self.assertTrue(layout.ensure_safety_rules(self.plan))
         self.assertTrue(self.plan.read_text().startswith(f'# Plan\n\n{layout.SAFETY_HEADING}\n'))
 
-    def test_the_briefs_and_the_context_line_carry_the_rule(self):
+    def test_the_orchestrator_and_the_context_line_carry_the_rule(self):
         refs = common.SCRIPT.parents[1] / 'references'
-        for name in ('orchestrator.md', 'worker.md'):
+        for name in ('orchestrator.md',):
             with self.subTest(name=name):
                 text = ' '.join((refs / name).read_text(encoding='utf-8').split())
                 self.assertIn('`mktemp -d` folder in a new variable', text)

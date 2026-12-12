@@ -15,32 +15,6 @@ questions, writes the drafts, writes the plan file and reviews it. This
 chat is the watcher between ralphex and the user. Stop once the reviewed
 plan file exists. Do not start implementation: that is `autopilot-run`.
 
-## Worker Mode
-
-The `autopilot` orchestrator starts this skill in a worker subagent with a
-brief (`../autopilot/references/worker.md`). In worker mode:
-
-- never ask the user: answer trivial prompts at once (`--by agent`) and
-  send the critical ones to the flow's queue with `AP question add
-  --session <session> --prompt <id>`;
-- read the session with `AP next <session> --worker <label>`, and post
-  nothing;
-- wait for no plan: after `AP plan` starts, and after each relayed prompt,
-  run `AP flow handoff --flow <flow> --worker <label> --session <session>
-  --next "<what is left>"`, then end with `"state": "handed-off"` ("Hand
-  Off a Wait" in `worker.md`). The queue sends the answer to the runner;
-- wait for an own question (one with no session) with `AP question wait
-  <qid> --worker <label>`, never with a background command, a timer or a
-  loop of `AP next`. This replaces the loop of Step 4;
-- pass the brief's `--flow`; for a story of an epic also `--step <id>`
-  (the description comes from the epic, and the plan runs in the story's
-  worktree);
-- skip Step 0 (the orchestrator ran the gate) and Step 6 (the worker
-  continues per its brief), and return the JSON summary of `worker.md`.
-
-A story plan that changes the scope of its story asks a critical
-question. The plan draft and the plan review questions stay trivial.
-
 ## Paths
 
 Resolve paths from the directory holding this `SKILL.md`:
@@ -59,7 +33,6 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
-| Worker brief (worker mode) | `../autopilot/references/worker.md` |
 | Docs folders and terms | `../autopilot/references/docs-layout.md` |
 
 Read `driver.md` before the first driver call. Below, `AP` means
@@ -73,7 +46,7 @@ latest stable version.
 ## Step 0 — Setup Gate
 
 For new work, follow `preflight.md` before anything else, even before asking
-for a task. With a flow id (worker or inline mode), skip it.
+for a task. With a flow id (the inline mode of a flow), skip it.
 
 ## Step 1 — Get the Task
 
@@ -173,7 +146,7 @@ Handle each `PROMPT` in this fixed order, one prompt at a time:
    <id> ... --by agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
 3. Show a critical prompt in plain text with numbered options, the
    recommended one marked, "or answer in your own words", the
-   auto-answer clock time from the `PROMPT` line and the worker that waits.
+   auto-answer clock time from the `PROMPT` line.
    Send a push notification (`PushNotification` or `AP notify`). The text
    is the last part of the last message ("Showing a Question" in
    `../autopilot/references/hosts.md`). Nothing follows it, and the turn

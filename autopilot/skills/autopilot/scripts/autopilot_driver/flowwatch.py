@@ -176,8 +176,10 @@ class FlowWatch:
             new = head['qid'] != cur.get('head')
             # a new switch: the user can be in a new chat, or away from the open question
             replay = replay or any(x['first'] for x in switches)
-            # a head that an earlier call reported but the chat never marked shown comes again
-            unshown = self.first and not new and not head['shown']
+            # a head that an earlier call reported but the chat never marked shown comes again;
+            # a timer that the conductor started (`shown_by: driver`) is no show to the user
+            unshown = self.first and not new and (
+                not head['shown'] or head.get('shown_by') == 'driver')
             if new or replay or due or unshown:
                 found['question'] = dict(
                     head, replay=bool(replay) and not new, reminder=due, not_shown=unshown,
@@ -397,7 +399,7 @@ def flow_next(flow, timeout, show=None):
     folder = common.flow_dir(flow)
     owner, tab, agent = host_session_id(), own_tab(), own_agent()
     login = switchreport.LoginFile()  # before the account is read: a later login changes the file
-    me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
+    me = {'pid': os.getpid(), 'proc': common.own_token(), 'owner': owner, 'started': now()}
     with watch_lock(folder):
         watch = FlowWatch(flow)  # reads the cursor after the report of the older call
         old = read_json(folder / 'watcher.json', {}) or {}

@@ -111,6 +111,7 @@ class FlowRepo(Repo):
 class FlowFile(FlowRepo):
 
     def test_flow_start_writes_flow_json_and_prints_the_absolute_state_root(self):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the file only
         self.write('wip.txt', 'before the flow\n')
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='orchestrator-chat')
         out = self.ap('flow', 'start', '--kind', 'simple', '--task', ' add   caching ', env=env)
@@ -193,6 +194,7 @@ class FlowFile(FlowRepo):
 class Claims(FlowRepo):
 
     def test_claims_and_restart_counts_read_back_by_a_new_flow_status(self):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the claims of chat workers
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'x')['flow']
         first = self.ap('flow', 'claim', '--flow', flow, '--worker', 'w1', '--stage', 'plan')
         self.assertEqual((first['worker'], first['stage'], first['step'], first['state'],
@@ -384,6 +386,7 @@ class StateRoot(FlowRepo):
         wt = self.linked_worktree()
         (self.repo / 'sub').mkdir()
         env = dict(self.env, AUTOPILOT_STATE_DIR='rel-state')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the root only
         out = self.ap('flow', 'start', '--kind', 'complex', '--task', 'x', env=env)
         root = (self.repo / 'rel-state').resolve()
         self.assertEqual(Path(out['state_root']).resolve(), root)
@@ -536,6 +539,7 @@ class FlowBaseline(FlowRepo):
 
     def test_the_baseline_of_flow_start_moves_the_same_files_as_v1(self):
         self.write('wip.txt', 'before the flow\n')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the file only
         flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'add caching')['flow']
         baseline = self.flow_json(flow)['baseline']
         self.assertEqual(list(baseline), ['wip.txt'])

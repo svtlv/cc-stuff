@@ -25,7 +25,8 @@ def add_parsers(design):
     s = design.add_parser('review', help='start the runner review (--design-review) of an '
                                          'existing design (epic) file')
     s.add_argument('file')
-    s.add_argument('--flow', required=True, help='the flow that the design belongs to')
+    s.add_argument('--flow', help='the flow that the design belongs to (none: a standalone review, '
+                                  'watched with `next` as a plan review is)')
     s.add_argument('--max-restarts', type=int, default=2)
     s.set_defaults(fn=cmd_design_review)
 

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog are off in tests)
 
 from test_autopilot import python_tool  # noqa: E402  (also the temporary home of the tests)
-from test_autopilot_e2e import EndToEnd  # noqa: E402
+from test_autopilot_e2e import WorkerFlow  # noqa: E402
 from test_autopilot_flows import DESIGN, DRIVER, git  # noqa: E402
 from test_autopilot_flowwatch import Clocked  # noqa: E402
 from test_autopilot_steps import EPIC, SMALL  # noqa: E402
@@ -55,7 +55,7 @@ END_STATE = {
 }
 
 
-class StoryWithHosts(EndToEnd):
+class StoryWithHosts(WorkerFlow):
     """Story 1 of an epic, with fake chats, fake accounts and a runner that the test leads."""
 
     def setUp(self):

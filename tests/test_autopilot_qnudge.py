@@ -18,8 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import autopilot_ready  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    common, flowwatch, qnudge, qshow, questions, timing, wake)
+    common, flows, flowwatch, qnudge, qshow, questions, timing, wake, watch)
 from test_autopilot_flowwatch import TAB, Clocked, dead_pid  # noqa: E402
 from test_autopilot_flows import FlowRepo  # noqa: E402
 
@@ -347,12 +348,170 @@ class Silence(NudgeBase):
                 qnudge.cmd_nudge(args)
 
 
+class Unwatched(Clocked):
+    """Story 14: a flow that no chat watches goes on. On each pass the conductor runs
+    `qnudge.unwatched`: a head with a recommendation takes it at its time, a head with no
+    recommendation gets one notice and waits for the user."""
+
+    def watcher(self, **lease):
+        """The flow watcher lease of `flow next` (flows/<flow>/watcher.json)."""
+        common.write_json(common.flow_dir(self.flow) / 'watcher.json', lease)
+
+    def stored(self, qid):
+        return next(q for q in flows.flow_questions(self.flow) if q['qid'] == qid)
+
+    def test_with_no_chat_the_driver_starts_the_timer_of_each_head(self):
+        first = self.add(recommend=2)
+        free = self.add('What else?', options=None, recommend=None, decision='question')
+        self.assertEqual(qnudge.unwatched(self.flow), first)
+        q = self.stored(first)
+        self.assertEqual((q['shown'], q['shown_by'], q['deadline']),
+                         (self.clock, 'driver', self.clock + 600))
+        self.assertIsNone(qnudge.unwatched(self.flow))  # its timer runs: nothing to start
+        self.clock += 599
+        self.assertEqual(self.stored(first)['state'], 'open')
+        self.clock += 2
+        # the sweep takes the recommendation; the next head, with no recommendation, gets the
+        # driver mark and its notice in the same pass, but no deadline
+        self.assertEqual(qnudge.unwatched(self.flow), free)
+        got = self.stored(first)
+        self.assertEqual((got['state'], got['answer']['by'], got['answer']['summary']),
+                         ('answered', 'auto', 'Files'))
+        got = self.stored(free)
+        self.assertEqual((got['shown_by'], got['deadline']), ('driver', None))
+        self.clock += 30 * 24 * 3600
+        self.assertIsNone(qnudge.unwatched(self.flow))  # it waits for the user: no second notice
+        self.assertEqual(self.stored(free)['state'], 'open')
+        questions.answer(free, text='nothing', by='user')
+        self.assertEqual(self.stored(free)['state'], 'answered')
+
+    def test_a_notice_that_fails_goes_on_to_the_wake_line_of_the_chat(self):
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'reach_flow_chat', return_value=True) as reach:
+            for status, woken in (('sent', False), ('no-tool', True), ('failed', True)):
+                with self.subTest(status=status):
+                    reach.reset_mock()
+                    qid = self.add('What else?', options=None, recommend=None,
+                                   decision='question')
+                    with unittest.mock.patch.object(qnudge, 'notify', return_value=status):
+                        self.assertEqual(qnudge.unwatched(self.flow), qid)
+                    self.assertEqual(reach.call_args_list,
+                                     [unittest.mock.call(self.flow, qid)] if woken else [])
+                    self.assertIn('driver_notified', self.stored(qid))
+                    questions.answer(qid, text='ok', by='user')
+
+    def test_a_notice_and_a_wake_line_that_both_fail_are_sent_again_on_the_next_pass(self):
+        qid = self.add('What else?', options=None, recommend=None, decision='question')
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='failed'), \
+                unittest.mock.patch.object(qnudge, 'reach_flow_chat', return_value=False):
+            self.assertEqual(qnudge.unwatched(self.flow), qid)
+            self.assertNotIn('driver_notified', self.stored(qid))  # no way went through
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify:
+            self.assertEqual(qnudge.unwatched(self.flow), qid)  # the target is back
+            self.assertEqual(notify.call_count, 1)
+            self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIn('driver_notified', self.stored(qid))
+
+    def test_a_pid_that_another_process_uses_is_no_watch(self):
+        qid = self.add()
+        me = common.own_token()
+        self.watcher(pid=os.getpid(), proc=me, owner='chat-1')
+        self.assertTrue(flows.watcher_state(self.flow)['watched'])
+        self.watcher(pid=os.getpid(), proc='the token of an older process', owner='chat-1')
+        self.assertFalse(flows.watcher_state(self.flow)['watched'])
+        self.assertEqual(qnudge.unwatched(self.flow), qid)  # the timer starts: nobody watches
+
+    def test_a_chat_that_watches_shows_the_head_itself(self):
+        qid = self.add()
+        self.watcher(pid=os.getpid(), owner='chat-1')  # a live `flow next`
+        self.assertIsNone(qnudge.unwatched(self.flow))
+        self.watcher(pid=None, ended=self.clock)  # between two watches of the chat
+        self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIsNone(self.stored(qid)['shown'])
+        self.watcher(pid=None, ended=self.clock - common.WATCH_GAP_S - 5)  # the chat is gone
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        # a chat that comes later shows the same head with the time that is left
+        self.clock += 100
+        again = questions.shown(qid)
+        self.assertEqual((again['already_shown'], again['auto_answer_in_s']), (True, 500))
+
+    def test_a_watcher_that_died_with_no_end_is_no_watch(self):
+        qid = self.add()
+        self.watcher(pid=dead_pid(), owner='chat-1')  # a killed `flow next`: no `ended`
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+
+    def test_a_driver_timer_sends_one_notice_and_none_in_tests(self):
+        qid = self.add()
+        notices = []
+        with unittest.mock.patch.object(
+                qnudge, 'notify', lambda title, text: notices.append((title, text)) or 'sent'):
+            with unittest.mock.patch.object(qnudge, 'wake_mode', lambda: 'type'):
+                self.assertEqual(qnudge.unwatched(self.flow), qid)
+                self.assertIsNone(qnudge.unwatched(self.flow))  # its timer runs: no second notice
+            self.assertEqual(len(notices), 1)
+            self.assertEqual(notices[0][0], f'Autopilot question · {self.flow}')
+            self.assertTrue(notices[0][1].startswith('Which store?'), notices)
+            second = self.add('Which cache?')
+            questions.answer(qid, choice=1, by='user')
+            self.assertEqual(qnudge.unwatched(self.flow), second)  # AUTOPILOT_WAKE=off
+            self.assertEqual(len(notices), 1)
+            free = self.add('What else?', options=None, recommend=None, decision='question')
+            questions.answer(second, choice=1, by='user')
+            with unittest.mock.patch.object(qnudge, 'wake_mode', lambda: 'type'):
+                self.assertEqual(qnudge.unwatched(self.flow), free)  # no recommendation: one notice
+                self.assertIsNone(qnudge.unwatched(self.flow))
+            self.assertEqual(len(notices), 2)
+            self.assertTrue(notices[1][1].startswith('What else?'), notices)
+
+    def test_a_stop_before_the_notice_sends_it_on_the_next_pass(self):
+        qid = self.add(decision='question', recommend=None, options=None)
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify, \
+                unittest.mock.patch.object(qnudge, 'mark_notified'):  # the conductor stops here
+            self.assertEqual(qnudge.unwatched(self.flow), qid)
+        self.assertNotIn('driver_notified', self.stored(qid))
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify:
+            self.assertEqual(qnudge.unwatched(self.flow), qid)  # the next conductor
+            self.assertEqual(notify.call_count, 1)
+            self.assertIsNone(qnudge.unwatched(self.flow))  # marked: no third notice
+            self.assertEqual(notify.call_count, 1)
+        self.assertIn('driver_notified', self.stored(qid))
+
+    def test_a_driver_timer_is_no_show_to_the_user(self):
+        qid = self.add(decision='triage')
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        q = self.stored(qid)
+        self.assertIsNotNone(qshow.unshown_warning(q, 'agent'))  # the user never saw it
+        # the same chat comes back after the watch gap: the head it got before comes again
+        common.write_json(common.flow_dir(self.flow) / 'seen.json', {'head': qid})
+        out = self.next()
+        self.assertEqual((out['question']['qid'], out['question']['not_shown']), (qid, True))
+        shown = questions.shown(qid)  # the chat shows it: the timer keeps its deadline
+        self.assertEqual((shown['already_shown'], 'shown_by' in shown), (True, False))
+        self.assertNotIn('shown_by', self.stored(qid))
+        self.assertIsNone(qshow.unshown_warning(self.stored(qid), 'agent'))
+
+    def test_the_time_of_question_extend_wins_and_a_busy_lock_waits(self):
+        qid = self.add()
+        questions.extend(qid, by='30m')
+        with watch.queue_lock(self.flow):  # a queue command holds the lock: the next pass
+            self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIsNone(self.stored(qid)['shown'])
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        [view] = questions.list_questions(self.flow)['questions']
+        self.assertEqual(view['auto_answer_in_s'], 1800)
+
+
 class RealProcess(FlowRepo):
     """The detached nudge process of `question shown --nudge`, end to end."""
 
     def setUp(self):
         super().setUp()
         self.env.update(AUTOPILOT_NUDGE_POLL_S='0.2', AUTOPILOT_WAKE='off')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the nudge only
         self.flow = self.ap('flow', 'start', '--kind', 'simple', '--task', 'cache')['flow']
 
     def pid_gone(self, pid, seconds=15):

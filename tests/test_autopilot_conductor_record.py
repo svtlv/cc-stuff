@@ -60,7 +60,7 @@ class TempCase(unittest.TestCase):
 
 
 class DriverSteps(TempCase):
-    """timing.driver_steps: open question 19."""
+    """timing.driver_steps: on by default (Story 14); only the value `off` turns it off."""
 
     def config(self, global_text=None, repo_text=None):
         for path, text in ((self.global_config, global_text),
@@ -72,45 +72,60 @@ class DriverSteps(TempCase):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text(text, encoding='utf-8')
 
-    def test_the_key_on_turns_it_on(self):
-        self.config('driver_steps = on\n')
+    def test_a_missing_key_or_file_turns_it_on(self):
+        self.config()
         self.assertTrue(timing.driver_steps())
-        self.config(None, 'driver_steps = on\n')
+        self.config('[timeouts]\ndecide = 1h\n', '# driver_steps = off\n')
         self.assertTrue(timing.driver_steps())
 
-    def test_the_key_off_or_another_value_keeps_it_off(self):
-        for value in ('off', 'yes', 'true', '1', ''):
+    def test_the_key_on_turns_it_on(self):
+        for value in ('on', 'ON', 'On'):
+            with self.subTest(value=value):
+                self.config(f'driver_steps = {value}\n')
+                self.assertTrue(timing.driver_steps())
+                self.config(None, f'driver_steps = {value}\n')
+                self.assertTrue(timing.driver_steps())
+
+    def test_only_the_value_off_turns_it_off(self):
+        for value in ('off', 'OFF', 'Off', ' off '):
             with self.subTest(value=value):
                 self.config(f'driver_steps = {value}\n')
                 self.assertFalse(timing.driver_steps())
+                self.config(None, f'driver_steps = {value}\n')
+                self.assertFalse(timing.driver_steps())
 
-    def test_a_missing_key_or_file_keeps_it_off(self):
-        self.config()
-        self.assertFalse(timing.driver_steps())
-        self.config('[timeouts]\ndecide = 1h\n', '# driver_steps = on\n')
-        self.assertFalse(timing.driver_steps())
+    def test_a_junk_value_keeps_it_on(self):
+        for value in ('yes', 'true', '1', '0', 'false', 'no', 'of', ''):
+            with self.subTest(value=value):
+                self.config(f'driver_steps = {value}\n')
+                self.assertTrue(timing.driver_steps())
 
     def test_only_the_top_level_key_counts(self):
-        self.config('[timeouts]\ndriver_steps = on\n')
-        self.assertFalse(timing.driver_steps())
-        self.config('driver_steps = on\n[timeouts]\ndecide = 1h\n')
+        self.config('[timeouts]\ndriver_steps = off\n')
         self.assertTrue(timing.driver_steps())
+        self.config('driver_steps = off\n[timeouts]\ndecide = 1h\n')
+        self.assertFalse(timing.driver_steps())
 
     def test_the_repository_value_wins_over_the_global_one(self):
         self.config('driver_steps = on\n', 'driver_steps = off\n')
         self.assertFalse(timing.driver_steps())
         self.config('driver_steps = off\n', 'driver_steps = on\n')
         self.assertTrue(timing.driver_steps())
+        self.config('driver_steps = off\n', 'driver_steps = yes\n')
+        self.assertTrue(timing.driver_steps())
+        # a repository file with no key keeps the global value
+        self.config('driver_steps = off\n', '[timeouts]\ndecide = 1h\n')
+        self.assertFalse(timing.driver_steps())
 
     def test_the_repository_of_the_flow_counts_outside_its_folder(self):
         # the watchdog runs in its own folder: it gives the repository of the flow
         other = self.tmp / 'other'
         (other / '.autopilot').mkdir(parents=True)
-        (other / '.autopilot/config').write_text('driver_steps = on\n', encoding='utf-8')
-        self.config('driver_steps = off\n')
-        self.assertFalse(timing.driver_steps())
-        self.assertTrue(timing.driver_steps(str(other)))
-        self.assertFalse(timing.driver_steps(str(self.repo)))
+        (other / '.autopilot/config').write_text('driver_steps = off\n', encoding='utf-8')
+        self.config()
+        self.assertTrue(timing.driver_steps())
+        self.assertFalse(timing.driver_steps(str(other)))
+        self.assertTrue(timing.driver_steps(str(self.repo)))
 
 
 class Record(TempCase):

@@ -3055,6 +3055,9 @@ class Publish(unittest.TestCase):
             res = subprocess.run([sys.executable, str(DRIVER), *args], cwd=self.repo,
                                  env=self.env, capture_output=True, text=True)
             return json.loads(res.stdout.strip().splitlines()[-1])
+        # the test runs the session: its own config file, never the `/none` of setUp
+        self.env['AUTOPILOT_CONFIG'] = str(Path(self.tmp.name) / 'autopilot-config')
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
         flow = ap('flow', 'start', '--kind', 'simple', '--task', 'add a cache')['flow']
 
         def run():
@@ -3617,6 +3620,7 @@ class DesignSessionTests(unittest.TestCase):
     until = AutopilotDriver.until
 
     def flow(self, env=None):
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the test runs the session
         return self.drive('flow', 'start', '--kind', 'complex', '--task', 'add a cache',
                           env=env)['flow']
 
@@ -3730,6 +3734,7 @@ class DesignContract(unittest.TestCase):
         newer.parent.mkdir(parents=True)
         newer.write_text('# Plan\n', encoding='utf-8')
         os.utime(newer, (time.time() + 3600,) * 2)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # the test runs the session
         self.flow = self.drive('flow', 'start', '--kind', 'complex', '--task', 'add a cache')['flow']
 
     def start(self, *args, env=None):

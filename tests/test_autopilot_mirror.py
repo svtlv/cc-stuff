@@ -55,6 +55,8 @@ class MirrorRepo(FlowRepo):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
         self.mirror = self.repo.resolve() / '.git' / mirror.MIRROR_DIR
+        # no conductor: the tests read the mirror only (a repository file `on` wins over it)
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
 
     def lose_state(self):
         self.assertIn(self.fence, self.state.resolve().parents)  # the test's own folder
@@ -622,6 +624,8 @@ class LiveLoss(unittest.TestCase):
                         GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.com',
                         GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.com')
         self.addCleanup(self.gate.touch)  # no fake runner stays behind a failed test
+        # the test runs the session of the flow itself: no conductor
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
         (self.repo / 'p.md').write_text('# Plan\n### Task 1: one\n- [ ] a\n', encoding='utf-8')
         for args in (['add', '-A'], ['commit', '-qm', 'init']):
             subprocess.run(['git', *args], cwd=self.repo, env=self.env, check=True)

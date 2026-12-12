@@ -226,7 +226,7 @@ Final report: always, whatever the outcome, per `report.md`.
 | `limit` event / `limit` field set | Not a failure: the runner or the driver is waiting on purpose. Report it per `limits.md`; never stop or restart a quiet limited run. |
 | `failed` with category `limit` | The reset is far away: decide per "Long Limits" in `limits.md`. |
 | `failed` | Show `last_error` and `recent_errors` in one or two lines, then recover on your own per `recovery.md`: apply the known fix or diagnose, log it, start again with the same `--flow`. Stop only when recovery needs the user or the 3 rounds are used. |
-| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say. `resume:` gives `AP resume <session>` now; in a flow with workers run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). `RESUMED as <new id>`: the watchdog or another chat resumed it, so run `AP next <new id>`. `no resume yet`: ask the user first ("The Watchdog" in `recovery.md`). |
+| `lost` | The supervisor died; nothing failed. Do what the last lines of `AP next` say ("A Lost Supervisor" below). In a flow, run `AP flow recover --flow <flow>` ("After a Kill" in `recovery.md`). |
 | `failed` with category `network` | No network for 24 hours. When the network is on, run `AP resume <session>`. Change no plan and no code. |
 | `failed` with category `watchdog` | The watchdog restarted the work 3 times with no progress. Find the cause before the next resume ("The Watchdog" in `recovery.md`). |
 | `stale-answer` event | An answer arrived for an old prompt and was dropped. Run `next` and answer the current prompt. |
@@ -235,6 +235,25 @@ Final report: always, whatever the outcome, per `report.md`.
 Never edit files in the repository while a run is active: the runner commits
 its own work, and parallel edits collide with it. Make fixes after the
 session has stopped.
+
+### A Lost Supervisor
+
+A kill can stop the supervisor of the session. Then `AP next` reports `LOST`
+with the time of the last write and one line that says what to do. Do it at
+once:
+
+| Line of `AP next` | Do |
+|---|---|
+| `resume: run AP resume <session> now` | Run it at once. Then watch the session that it returns: `AP next <new session>`. |
+| `RESUMED as <new session>` | The watchdog or another chat resumed it, and the session goes on. Watch the new session: `AP next <new session>`. |
+| `no resume yet, the user must look first: <reason>` | Do not run `AP resume`. Ask the user with the recovery question of "Exact Resume Lost" in `recovery.md`. |
+| `no resume needed: <reason>` | Do not run `AP resume` and ask no question. A stop, an end or a newer session is the reason. For a newer session, watch that one. |
+
+**Note:** the watchdog can resume the same session at the same time. Only one
+new session starts, and `AP resume` returns that session.
+
+`AP resume <session>` takes a run or a plan session, so a lost planner
+continues too. Commit nothing and edit no plan first.
 
 ## Delegating to Subagents
 
@@ -251,12 +270,12 @@ user's attention and can run beside the monitor loop:
 Keep subagents read-only while the run is active. Without subagent support,
 do the same work inline between `next` calls.
 
-The flow workers are subagents of another kind: they run the driver
-commands and own their sessions (`worker.md`). They are not read-only.
+A flow has no worker subagent: its conductor is a process of the driver
+("The Conductor" in `orchestrator.md`).
 
 ## Monitoring a Flow
 
-In a flow with workers, the orchestrator watches the whole flow with one
+In a flow, the orchestrator watches the whole flow with one
 `AP flow next --flow <flow>` instead of one `next` per session. The loop
 above stays the same:
 
@@ -265,19 +284,17 @@ above stays the same:
 | `AP next <session>` | `AP flow next --flow <flow>` |
 | Update lines as written | Update lines with a tag: `[Story 3: UserService · run] ✓ Task 2/5 done ...`, or `[plan] ...` for a session without a story |
 | `PROMPT <kind> (id N)` | `QUESTION <qid> (from <worker>, Story 3: UserService, <kind>)`: relay it ("Relay a Question" in `orchestrator.md`) |
-| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Restart a Worker" in `orchestrator.md`) |
+| `FAILED`, `LOST` | `LOST`, `NO WORKER`, `QUIET WORKER`: run `AP flow recover --flow <flow>` ("Recover the Flow" in `orchestrator.md`) |
 | `ACCOUNT CHANGED` with a `next:` line | `ACCOUNT CHANGED` with one line for each session ("After an Account Change" in `orchestrator.md`) |
 | — | `Story 3: UserService: planning → running`, `FLOW stopping → stopped` |
-| — | `WORKER NEEDED <label>`: run `AP flow recover --flow <flow>` ("The Handoff" in `orchestrator.md`) |
+| — | `• Change ...`, `✓ Change ...`, `✗ Change ...`: post each as one line ("Change Requests" in `orchestrator.md`) |
 | — | `LIMIT`, `LONG LIMIT`, `WAKE`: the wake-up at a limit reset ("The Wake Path" in `orchestrator.md`) |
 
 `flow next` holds routine lines for up to 30 minutes ("Grouped Updates" in
-`driver.md`). Post the tagged lines as they are, with their tag. A worker reads
-its own session with `AP next <session> --worker <label>`, then hands off the
-wait. The `next` text of
-a story session names the story too: `session <id> · Story 3: UserService
-· run · running` and `[Story 3: UserService] ...` lines. The worker posts
-nothing: only the orchestrator writes to the user.
+`driver.md`). Post the tagged lines as they are, with their tag. The `next`
+text of a story session names the story too: `session <id> · Story 3:
+UserService · run · running` and `[Story 3: UserService] ...` lines. Only the
+orchestrator writes to the user.
 
 ### The Status of All Stories
 

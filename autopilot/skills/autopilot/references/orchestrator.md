@@ -1,19 +1,26 @@
 # The Orchestrator
 
-The main chat is the orchestrator. It starts the workers, keeps them
-alive, relays their critical questions to the user one at a time and
-writes the final report. It runs no plan, run or merge itself. Workers do
-the work and never talk to the user (`worker.md`).
+The main chat is the orchestrator. It starts the flow and then only watches
+it: it shows the queue questions and the update lines, takes the change
+requests and writes the final report. The driver does the work of an epic
+flow and of a SIMPLE flow. Its conductor (`AP flow conduct`) runs the design
+session, each plan, run, publish, CI wait and merge, and the final pull
+request. The chat starts no subagent for the flow.
 
 ```
- user ◄──► orchestrator ◄── AP flow next ◄── <state>/flows/<flow>/
-              │  starts, watches, restarts         ▲
-              ▼                                    │ question add · design step · backlog add
-        worker subagents ── AP plan | run | publish | design ... ─┘
+ user ◄──► chat ◄── AP flow next ◄── <state>/flows/<flow>/
+            │  flow start · flow kind · question answer · change add   ▲
+            ▼                                                          │
+      AP flow conduct ── ralphex sessions · decision models · publish · merge
+            ▲
+            └── the watchdog starts a dead conductor again
 ```
-**Note:** the orchestrator only watches the flow and relays questions. The
-driver keeps the flow state, the question queue and the story states on
-disk. A lost worker or a lost chat can continue from there.
+**Note:** the chat starts the flow, relays the questions and records the
+changes. The conductor keeps each step in `conductor.json`, so a lost chat or
+a killed conductor loses no work.
+
+No chat restarts a worker: `flow recover` reports a lost session and a dead
+conductor, and the watchdog starts the conductor again.
 
 `AP` is `python3 <autopilot-skill-dir>/scripts/autopilot.py`
 (`driver.md`). The terms: an epic is a design document, a story is one
@@ -44,18 +51,21 @@ a plan (`docs-layout.md`).
    cases.
 3. Relay it ("Relay a Question" below). On the answer, run
    `AP flow kind --flow <flow> --kind simple|complex --reason "<answer>"`.
-   The driver records the result once. `plan`, `run` and `design start`
-   refuse a `pending` flow. A refused `complex` leaves the flow `pending`:
-   follow "An Epic Item" in `preflight.md`, then run `flow kind` again.
+   The driver records the result once and starts the conductor. `plan`,
+   `run` and `design start` refuse a `pending` flow. A refused `complex`
+   leaves the flow `pending`: follow "An Epic Item" in `preflight.md`, then
+   run `flow kind` again.
 
 A plan file as the input skips triage: run `AP flow start --kind simple
---task "<plan title>" --plan <plan file> -- <runner flags>` and start a
-SIMPLE worker with the plan.
+--task "<plan title>" --plan <plan file> -- <runner flags>`. The conductor
+checks the plan and continues from the explanation.
 
-At the start of each flow, also with a plan file, run `AP policy` from
-the repository root. It sets the `Implement` field of every worker brief:
-`decide = 0` when the `timeout` of `decide` is 0, else `ask`. A worker
-reads `AP policy` again before it implements, and that value wins.
+`flow start --kind simple|complex` and `flow kind` start the conductor. From
+then on, the chat only watches the flow ("Watch the Flow").
+
+The conductor reads the `decide` timeout itself. With `[timeouts] decide =
+0`, a SIMPLE flow runs its plan with no implement question, and `flow next`
+shows one `⏩` line. An epic always asks the design-review question.
 
 ## Keep the Base Checkout Clean
 
@@ -67,99 +77,42 @@ item waits in the flow folder as `pending`. Never write an item file by
 hand in the base checkout. Name each item that is still pending in the
 report.
 
-The first `design start` moves the files that the flow changed there to
-the epic branch, and the base checkout gets them back as committed. Tell
-the user the `kept` and `stayed` files of its output. Do not copy, commit
-or delete them by hand.
+The first `design start` of the conductor moves the files that the flow
+changed there to the epic branch, and the base checkout gets them back as
+committed. The flow log has one note with its `kept` and `stayed` files:
+name them in the report. Do not copy, commit or delete them by hand.
 
-## Start a Worker
+## Safety
 
-Start each worker as a subagent with the host tool (Claude Code: the
-Agent tool, in the background; Codex: a subagent). Give it a brief with:
+The chat runs no step of the flow. A test or smoke test that the chat runs
+itself uses its own `mktemp -d` folder in a new variable, inside one shell
+call. Never delete or write the live state folder, a flow file, the state
+mirror or another story's worktree. Never `rm` the worktree, the state root
+or the mirror.
 
-| Field | Value |
-|---|---|
-| Role | `simple`, `design`, `final` or `story <id>` |
-| Label | a unique worker label: `simple-1`, `design-1`, `story-3` |
-| Flow | the flow ID and the `env` line |
-| Folder | the repository root (a story worker moves to its worktree) |
-| Input | the task, the plan path, or the epic file and the story ID |
-| Implement | `ask` or `decide = 0`, from `AP policy` ("No Implement Question" in `worker.md`) |
-| Rules | read `references/worker.md` and follow the part for its role |
-| Safety | a test or smoke test uses its own `mktemp -d` folder in a new variable, inside one shell call; never delete or write the live state folder, a flow file, the state mirror or another story's worktree; never `rm` the worktree, the state root or the mirror |
-| Resume | for a restart: the brief of `AP flow recover`, in place of this table ("Restart a Worker") |
+## The Conductor
 
-The worker claims its stage first (`AP flow claim --flow <flow> --worker
-<label> --stage <stage> [--step <id>]`). The claim records the worker
-before any runner starts, so a new chat can see it.
-
-### The Story Worker Agent
-
-A story worker is only a worker with the role `story <id>`. In Claude Code,
-start it as the agent `autopilot:story-worker` (the `subagent_type` of the
-Agent tool), with the `model` and `effort` of `route-agent` (below). The
-agent has all tools and no model of its own. It keeps the prompt cache of
-the worker for 1 hour in place of 5 minutes, so a wait costs less.
-
-The `simple`, `design` and `final` workers are general workers. Start a
-general worker for a story too when the host does not list this agent
-("Subagents" in `hosts.md`). The brief of `AP flow recover` names the agent
-in its `agent type` line.
-
-### Route the Worker
-
-Before each worker starts, pick its model and effort with agrouter. The
-router decides, so this costs no Claude tokens.
-
-A repository with "No router" has no router to ask: its `.ralphex/config`
-does not use agrouter, and the `agrouter` row of `tool_check.tools` in `AP
-doctor --json` has `needed: false`. Then skip the brief and `route-agent`:
-start the worker with the host default. Only a worker of type `watch` still
-uses `route-agent`: its rule starts no agrouter and gives the cheapest
-model.
-
-1. Write the brief to `<flow_dir>/briefs/<label>.md` (`flow_dir` is in the
-   result of `flow start`).
-2. Run:
-
-   ```
-   AP route-agent --flow <flow> --role <role> --type watch|plan|run|review \
-     --brief-file <flow_dir>/briefs/<label>.md --host claude|codex
-   ```
-
-3. Read the one JSON line: `model`, `effort`, `source` and `reason`. Start
-   the worker with them. Claude Code: pass `model` and `effort` to the Agent
-   tool. Codex: pass them as the options of its subagent. Omit a value that
-   is `null`: the host default applies. The command exits 0 on every
-   fallback, so the flow never stops here.
-
-Rules for the flags:
-
-- `--role` is a role name that matches `[a-z][a-z0-9-]*`, for example
-  `planner`, `runner` or `watcher`. It is never a story id such as
-  `story 3`, and the command refuses a space or a capital.
-- `--role` is not the `Role` field of the brief. Do not pass `simple`,
-  `design` or `story-3`. Use the table below.
-- `--type` is one of `watch`, `plan`, `run` or `review`: the main work of
-  the worker.
-
-| Worker | `--role` | `--type` |
+| Flow | The conductor | In `driver.md` |
 |---|---|---|
-| SIMPLE worker, design worker | `planner` | `plan` |
-| Story worker | `runner` | `run` |
-| A worker that only reviews | `reviewer` | `review` |
-| A worker that only waits | `watcher` | `watch` |
+| SIMPLE | Plan, explanation, implement question, run, publish. The flow ends at the publish: the user merges the request | "The SIMPLE Stages" |
+| Epic | `ralphex --design` with its draft, the design check, the design-review question and `design start`. Then for each story: plan, run, publish, CI wait and merge. Then the pull request of the epic | "The Conductor", "The Story Stages", "The End Stages" |
 
-- There is no cache. Each `AP route-agent` call asks agrouter again, so call it
-  for each worker with the brief of that worker. A failed call gives the host
-  default and exit code 0. The driver routes its own decision model starts
-  itself ("Routing of a Decision Model" in `driver.md`).
-- A worker of type `watch` only blocks in `AP next --worker`. It gets the
-  cheapest model with no agrouter call (`source: rule`). The "short chunks"
-  text (`--timeout 60`) in "Inline Mode" does not apply to it (`worker.md`).
-  A plan or a run needs no such worker: its worker hands off the wait.
+Each story starts only after all its dependencies are merged. The driver
+allows at most 3 active stories (planning, running or merging). Failed
+checks and a merge conflict start a decision model ("The Decision Model").
+A conflict that the model cannot fix comes to the user as a question.
 
-The report lists the model and effort of each subagent (`report.md`).
+`design merge` removes the story worktree and branches. It keeps a worktree
+that can hold work and logs a `recovery` decision with the reason.
+
+A SIMPLE flow with a run worktree keeps it for review. When the user says
+that the pull request is merged, run `AP flow cleanup --flow <flow>` from the
+base checkout. Do not run it before: an open request changes nothing.
+
+When the user says how to publish a SIMPLE flow ("push only", "keep it
+local", "open it as a draft"), record it at once with
+`AP flow publish-choice --flow <flow>` and the matching `--mode` or
+`--draft`. The publish of the conductor reads this record.
 
 ## Watch the Flow
 
@@ -173,36 +126,25 @@ important event, or after 30 minutes ("Grouped Updates" in `driver.md`).
 |---|---|
 | `[Story 3: UserService · run] ...` or `[plan] ...` | Post the update line as it is. Post nothing else for it. |
 | `QUESTION <qid> ...` | Relay it (below). The marks `REPLAY`, `REPOST` and `NOT SHOWN` also need the full text again. |
-| `Story 3: UserService: planning → running` | Post it as one line. A new `ready` story can start: see "Parallel Stories". |
+| `Story 3: UserService: planning → running` | Post it as one line. |
+| `• Change ...`, `✓ Change ...`, `✗ Change ...` | Post it as one line ("Change Requests"). |
 | `⏱ <qid> no reply ...` | Post it. The queue took the recommendation. |
 | `⏩ ... (decide = 0)` | Post it as one line. The run starts without the implement question. |
-| `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A worker or a session waits for the answer of the user. Say so when the user asks what the flow does. |
+| `waiting for you: <qid> (worker <label>)` in the flow line, or ` · waiting for you: <qid>` in an update tag | A session or the conductor waits for the answer of the user. Say so when the user asks what the flow does. |
 | `ACCOUNT CHANGED: <old> → <new> ...` | Post the block. Do not wait for the reset of the old account. See "After an Account Change". |
-| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`, which the line names ("Restart a Worker"). |
-| `WORKER NEEDED <label> (<stage>): <why>` | A worker handed off a wait, and the wait is over. Run `AP flow recover --flow <flow>` and start the worker of its item ("The Handoff"). |
+| `LOST`, `NO WORKER`, `QUIET WORKER` | Run `AP flow recover --flow <flow>`, which the line names ("Recover the Flow"). `QUIET WORKER driver` is a dead conductor: the watchdog starts it again. |
 | `LIMIT (...)`, `LONG LIMIT (...)` | Arm the wake-up before the turn ends ("The Wake Path"). For `LONG LIMIT`, ask the user first. |
 | `WAKE: the usage limit reset ...` | Run `AP flow wake --flow <flow> --fire` and do its plan ("The Wake Path"). |
 | `⏸ The <tool> login does not work any more ...` | Post it. Relay the untimed question of `autopilot` ("Expired Login"). |
-| `FLOW stopping → stopped` | The flow stopped: stop the finished worker subagents, then report. |
+| `FLOW stopping → stopped` | The flow stopped. Write the final report ("End the Flow"). |
 | `FLOW done ...` | The work is published. Write the final report. Do not run `flow next` again ("End the Flow"). |
 | `NO NEWS` | Post nothing. Run `flow next` again. |
-
-A worker subagent that returns gives a short JSON summary (`worker.md`).
-Read it, release nothing (the worker released its claim), and start the
-next worker of the flow. A summary with `"state": "handed-off"` is
-different: the driver now waits for that part. Start no worker for it
-("The Handoff").
-
-A design worker that returns `"state": "rejected"` (the user rejected
-the epic draft) or `"stopped"` (no to the design-review question) ends
-the flow: run `AP flow stop --flow <flow>`, then report. A worker that
-returns `"state": "blocked"` needs a step of the user: start no worker for
-its part, and put the step in the report.
 
 ## Relay a Question
 
 The queue serves one question at a time. Only the head (the oldest open
-question) has a running timer, and it starts at `question shown`. Every
+question) has a running timer, and it starts at `question shown`. When no
+chat watches the flow, the conductor starts it, so the flow goes on. Every
 queue question is timed, so follow "Showing a Question" in `hosts.md`: plain
 text, a push notification, the text as the last part, and the turn ends.
 
@@ -212,8 +154,8 @@ text, a push notification, the text as the last part, and the turn ends.
 2. Run `AP question shown <qid> --nudge`, with `--notify` when the host has
    no push tool. The timer starts now, and the driver prints the final
    `text`: the question, the numbered options, the recommendation with its
-   reason, the clock time of the default, how to answer, and the worker that
-   waits ("Asking" in `response-times.md`).
+   reason, the clock time of the default, how to answer, and who waits
+   ("Asking" in `response-times.md`).
 3. Send the push notification (`PushNotification` or the host's equal).
 4. Claude Code: start `AP flow next --flow <flow>` in the background.
 5. Write the `text` as the last part of the last message. Nothing follows
@@ -241,80 +183,115 @@ block. `AP question list --flow <flow>` gives it as `open_block`: the
 question, the numbered options, the recommendation and the clock time of the
 default. This includes the answer to an unrelated message of the user.
 
-## Restart a Worker
+## The Design-Review Question
 
-A worker is lost when its subagent ends without a summary, or `flow
-next` reports `LOST`, `NO WORKER` or `QUIET WORKER`. A subagent that ends with a
-network or API error (for example `Can't reach the API server`) is lost too.
+The design session (`ralphex --design`) first shows its draft as a queue
+question. Relay it as each question. The conductor then checks the epic file
+and asks the design-review question: "Start the stories of this epic?".
+
+The explanation comes before the question. The conductor writes
+`<flow_dir>/epic-explain.md` with no model: the compact built-in report
+("Reports for the User" in `report.md`). That file is the `--details-file`
+of the question: the design-review details file. Read the file and show it
+in short form, with the file path, before the question. The user can ask the
+chat for `explain-summarize` on the epic after that.
+
+A yes records the Git blob hash of the file as the accepted revision.
+`design start` takes only that revision. A file changed after the yes
+needs a new design-review question, and the conductor asks it. A no stops
+the flow: write the final report.
+
+After the start, a change of a story goes through a change request
+("Change Requests"), not through an edit of the epic file.
+
+## The Decision Model
+
+A decision model handles one event of the flow with no chat. It is a
+headless `claude -p` (Claude Code) or `codex exec` (Codex), not a subagent.
+The `executor` of the effective config selects it. A host with no subagents
+uses the same CLI of the executor. The driver starts it, never the chat. Its
+events are `design-prompt`, `design-format`, `plan-prompt`, `review-choice`,
+`run-failed`, `plan-change`, `ci-failed` and `merge-conflict` ("The Decision
+Model" in `driver.md`).
+
+The driver routes each start with agrouter: the model and the effort for
+this event, with no cache between starts ("Routing of a Decision Model" in
+`driver.md`). A repository with "No router" makes no agrouter call: the
+model runs with the host default (source `rule`).
+
+A route that fails sends one `⚠` line to the chat:
 
 ```
-lost worker, session or command ─► AP flow recover --flow <flow> ─► one item for each lost part
-                                                                      │
-     ┌──────────────────────┬──────────────────────┬──────────────────┤
-     ▼                      ▼                      ▼                  ▼
- start worker <label>   worker <label> lives   run here           BLOCKED
- with this brief        send it this brief     the chat runs it   ask the user
+⚠ autopilot: flow <flow>: the decision model of <flow>.d<N> (<event>) starts with the host default model, because its route failed (<class>).
 ```
-**Note:** the driver finds the action and writes the brief from the flow
-state. The orchestrator only starts or informs the worker.
 
-1. A quiet worker can still work: a long edit renews no lease. Look at its
-   subagent first. When the subagent still works, change nothing. Never let
-   two workers do one stage.
-2. Run `AP flow recover --flow <flow>`. It only reads the state, so it is
-   always safe. On `nothing to recover`, run `flow next` again: it reports a
-   lost worker after 3 minutes without its lease.
-3. Do each item as it says. Give the brief to the worker word for word.
-   Write no brief by hand and add no step: the brief has the stage, the
-   story, the session, the open questions and what is done.
+Post it as one line. The model still runs, so do nothing else. A model that
+needs the user asks a queue question: relay it as each question. A lost
+decision model gets a `run here` item with `AP resume <session>` ("Recover
+the Flow"). The final report lists each start with its model, effort and
+source (`report.md`).
 
-| The item says | Do |
+## Change Requests
+
+The user can ask for a change while the flow runs: "fix X", "change task
+3", "skip task 4", "add a task". Record it at once:
+
+```
+AP change add --flow <flow> [--step <id>] --text "<the request of the user>"
+```
+
+```
+user ─► chat: AP change add ─► recorded ─► conductor at the next safe point
+                                                 │
+                     ✓ applied · Task <n> ◄──────┴──────► ✗ refused: <reason class>
+```
+**Note:** the chat only records the change. The conductor applies it at the
+next safe point of the story, with a decision model (`plan-change`).
+
+- Use `--step <id>` for one story. With no `--step`, the change is for each
+  story that is not merged. A SIMPLE flow has one story: leave out `--step`.
+- The text holds no secret and no name of a secret key, and has at most 4000
+  characters. Use `--text-file <file>` for a long text.
+- `flow next` shows each state once. Post each line as it is:
+
+| Line | Meaning |
 |---|---|
-| `start worker <label> with this brief` | Save the brief as `<flow_dir>/briefs/<label>.md`, pick the model ("Route the Worker") and start the worker with it, as the agent of its `agent type` line when it has one ("The Story Worker Agent"). Its claim marks the old one `lost` and counts one restart. |
-| `worker <label> lives: send it this brief` | Send the brief to that subagent (Claude Code: `SendMessage`, also to one that ended). When the host cannot, start a subagent with the same brief, the same label and the agent of its `agent type` line. |
-| `worker <label> was silent since the account change` | Do the same: the subagent can be alive, or gone with the old account. |
-| `run here` | Run the command in this chat. |
-| `BLOCKED` | Start no worker. The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
-| `<N> restarts: start no new worker` | After 3 restarts of one stage and story, ask a `recovery` question: retry, skip the story (`design step <id> --state failed`), or stop the flow. |
-| `worker <label> has no work left` | Run the `flow release` command of the line. |
+| `• Change <flow>.c<N> · Story <id> · recorded: the driver applies it at the next safe point` | The change waits for a safe point |
+| `✓ Change <flow>.c<N> · Story <id> · applied · Task <n>` | The plan has the change |
+| `✗ Change <flow>.c<N> · Story <id> · refused: <reason class>` | The change did not go in. `AP change show <flow>.c<N>` gives the text |
 
-**After a network or API error.** Continue the worker: do not start its part
-from the beginning, and do not report it as failed. The error can come after the
-last step was done. So check its state first:
+A line for the whole flow, and each line of a SIMPLE flow, has `flow` in
+place of `Story <id>`. The reason classes and the safe points are in "Change
+Requests" in `driver.md`. A request that is not a change of the plan (a
+status, a stop, another model) follows "Mid-Run Requests" in `control.md`.
 
-1. Run `AP flow recover --flow <flow>` when the network is on. It reads the
-   branch, the pull request and the CI wait, and the brief says what is done.
-2. Look at the branch (`git status`, `git log`) and at the open pull request
-   when the brief does not name them.
-3. Continue the worker ("Continue a lost worker" in "The Wake Path"). Its brief
-   starts at the first step that is not done.
+## Recover the Flow
 
-When the user says how to publish a single plan ("push only", "keep it
-local", "open it as a draft"), record it at once with `AP flow publish-choice
---flow <flow>` ("Publish" in `worker.md`). `publish` reads this record, so a
-restarted worker keeps the choice.
-
-## The Handoff
-
-A wait needs no model. So a worker ends after it starts a plan, a run or a CI
-wait ("Hand Off a Wait" in `worker.md`). The driver waits for it, and it holds
-the lease of the worker: no `QUIET WORKER` shows.
+`AP flow recover --flow <flow>` reads the state and changes nothing, so it
+is always safe. A part of the flow that its conductor runs gets no item.
 
 ```
-worker: AP flow handoff, ends ─► AP flow next waits (no model call)
-                                      │ the wait is over
-       AP flow recover ◄── WORKER NEEDED <label> (<stage>): <why>
-              │
-              └─► start a new worker, same label, with the brief (`handoff` and `next` lines)
+LOST · NO WORKER · QUIET WORKER · a new chat ─► AP flow recover --flow <flow>
+                                                       │
+         ┌────────────────────────┬────────────────────┼──────────────────┐
+         ▼                        ▼                    ▼                  ▼
+  nothing to recover:      nothing to recover:     run here           BLOCKED
+  its conductor runs it    its conductor stopped   the chat runs it   ask the user
 ```
-**Note:** between the two workers no model runs. The driver keeps the record
-on the claim, so a kill or a new chat loses no wait.
+**Note:** the driver finds the action from the flow state. The chat only
+runs the command of an item or asks the user.
 
-On `WORKER NEEDED`, run `AP flow recover --flow <flow>` and start the worker
-of its item ("Restart a Worker"). This is not a restart: it counts none. Pick
-the model with `route-agent` as for each worker. A stopped session and a long
-limit give `BLOCKED`: start no worker until the user wants the work to go on. When the item says that the
-part has no work left, run its `flow release` command.
+| The output says | Do |
+|---|---|
+| `nothing to recover: its conductor runs it` | Nothing. The conductor works, or the watchdog starts it again. Run `flow next` again. |
+| `nothing to recover: its conductor stopped (<reason>)` | The watchdog gave up after 3 starts with no progress. Read `conductor.log` (the line names it), fix the cause, then run `AP flow conduct --flow <flow>` in the background. |
+| `run here` | Run the command in this chat: a stopped queue answer, a stopped wake-up, the move of an account change, or `AP resume <session>` of a lost decision model. |
+| `BLOCKED` | The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
+| An item with a worker brief | The flow has no conductor record: autopilot 2.1.0 started it, or `flow rebuild` made it. No conductor runs it, and no chat worker starts. Tell the user. Run and publish each story that is not done by hand, as for a rebuilt flow ("A Lost State Folder and Mirror" in `recovery.md`). |
+
+On `nothing to recover` with another reason, run `flow next` again: it
+reports a lost session after 3 minutes. Write no command by hand and add no
+step: each item has the command.
 
 ## The Wake Path
 
@@ -324,7 +301,7 @@ Reset" in `limits.md`).
 ```
 LIMIT line ─► AP flow wake --at <time> ─► host wake tool ─► AP flow wake --fire ─► flow recover plan
                                                                                         │
-                                             workers continue, lost sessions resume ◄───┘
+                                     lost sessions resume, the conductor goes on ◄──────┘
 ```
 **Note:** the fire checks the account and the quota first. Only then the chat
 continues the work.
@@ -337,13 +314,10 @@ continues the work.
    ...`, run `AP flow wake --flow <flow> --fire`. A second fire writes nothing
    and prints the plan again.
 4. When it says `still limited`, arm the wake tool for the new time.
-5. Else do each item of the plan. Continue each lost worker (below). Run each
-   `resume` item. Then run `flow next` again.
-
-| Host | Continue a lost worker |
-|---|---|
-| Claude Code | Send the brief to its subagent with `SendMessage`, also when the item names a new label `in place of` it: it keeps its context. When the subagent is gone, start a new worker with the brief. |
-| Codex, and a host that cannot send a message to a subagent | Start a new worker with the brief. |
+5. Else do each item of the plan ("Recover the Flow"). A design or plan
+   session that failed on a long limit waits for its resume: run `AP resume
+   <session>` for it ("Long Limits" in `limits.md`). Then run `flow next`
+   again.
 
 ## Expired Login
 
@@ -370,23 +344,22 @@ block.
 ```
 account changed ─► AP flow next: stop ─► resume on the new account ─► ACCOUNT CHANGED block
                                                                           │
-        head question again (REPLAY) ◄── AP flow recover (workers) ◄──────┘
+        head question again (REPLAY) ◄── AP flow recover (items) ◄────────┘
 ```
-**Note:** the driver moves the runner sessions. The chat continues the
-workers and shows the open question again.
+**Note:** the driver moves the runner sessions. The chat runs the items of
+`flow recover` and shows the open question again.
 
 1. Post the block. Do not wait for the reset of the old account.
-2. Run `AP flow recover --flow <flow>` and do each item ("Restart a Worker").
-   A worker can be gone with the old account.
+2. Run `AP flow recover --flow <flow>` and do each item ("Recover the Flow").
 3. Read the line of each session in the block:
 
 | Session line | Do |
 |---|---|
-| `MOVED` | Nothing. The session continues under a new id, and its worker gets that id from `AP next`. |
+| `MOVED` | Nothing. The session continues under a new id, and the conductor follows it. |
 | `BLOCKED` | Ticked work has no commit, so the session still runs on the old account. `flow recover` gives the step: ask the user ("Exact Resume Lost" in `recovery.md`). After the commit, the session moves by itself. |
 | `HELD` | The same reason, but the session is stopped. Ask the user in the same way. After the commit, `flow recover` gives `AP resume`. |
 | `FAILED` | The session did not start again. `flow recover` gives `AP resume` with the reason: fix the reason first. |
-| `LONG-LIMIT` | The session failed on a long limit before the change, so it does not move by itself. When `AP quota-probe` does not say `limited`, its worker runs `AP resume <session>`. |
+| `LONG-LIMIT` | The session failed on a long limit before the change, so it does not move by itself. When `AP quota-probe` does not say `limited`, run `AP resume <session>` in this chat. |
 | `ENDED` | Nothing. The session has no work left to move. |
 
 4. The first block of a change gives the open head question again with
@@ -394,105 +367,31 @@ workers and shows the open question again.
 
 Never stop or resume a session by hand while the driver moves it.
 
-## Parallel Stories
-
-Each story starts only after all its dependencies are merged. The driver
-allows at most 3 active stories (planning, running or merging).
-
-1. After the design-review approval, the design worker runs `design
-   start`. `flow status` then lists the `ready` stories.
-2. Start one story worker for each ready story, up to 3 at a time.
-3. When a story becomes `done`, read `ready` again and start the next
-   ones.
-4. When every story is `done`, start one worker for the final pull
-   request (`design publish`). It also moves the epic to
-   `docs/designs/completed/`. Then report and stop the flow watcher ("End the
-   Flow").
-
-`design merge` removes the story worktree and branches. It keeps a worktree
-that can hold work and logs a `recovery` decision with the reason.
-
-A SIMPLE flow with a run worktree keeps it for review. When the user says
-that the pull request is merged, run `AP flow cleanup --flow <flow>` from the
-base checkout. Do not run it before: an open request changes nothing.
-
-A merge conflict blocks the story (`blocked`, `conflicts`) and every story
-that needs it. Its worker merges `epic/<slug>` into the story branch,
-resolves the conflict, publishes again and runs `design merge` again from
-the epic worktree. When the worker cannot resolve it, it asks a `recovery`
-question.
-
-## The Design-Review Question
-
-The design worker writes the epic after the user accepts its draft. Then
-it asks the design-review question:
-
-```
-AP question add --flow <flow> --from design-1 --approve-design docs/designs/<file>.md \
-  --question "Start the stories of this epic?" --recommend 1 \
-  --reason "<why>" --decision design --details-file <flow_dir>/epic-explain.md
-```
-
-The explanation comes before the question. The design worker runs
-`explain-summarize` on the accepted epic ("Reports for the User" in
-`report.md`; the fallback is the compact built-in report) and writes the
-result to `<flow_dir>/epic-explain.md`. That file is the `--details-file`
-of the question: the design-review details file. The driver warns when the
-file is missing, not found or empty. The orchestrator reads the file and
-shows it in short form, with the file path, before the question.
-
-A yes records the Git blob hash of the file as the accepted revision.
-`design start` takes only that revision. A file changed after the yes
-needs a new design-review question. The first `design start` moves the
-file away from the base checkout. A second one then uses the saved copy
-of the accepted revision.
-
-To revise the epic after the first `design start`, edit the file in the
-epic worktree. Give that path to `--approve-design`, then to
-`design start`. The base checkout stays clean. From the edit until
-`design start`, `design merge` refuses, so it does not overwrite the
-revision. Merge the waiting stories after `design start`.
-
 ## Inline Mode
 
-Without subagents, the same chat takes both roles, one story at a time,
-with the same commands. Never block in `question wait`: nobody else
-relays the question. Use this loop:
+A host with no background command (the row "Neither" in `hosts.md`) watches
+in the foreground. The chat has one role: the watcher. The conductor does the
+work, as in each host.
 
 ```
-worker step ─► needs the user? ─ no ─► next worker step
-                    │ yes
+AP flow next --flow <flow> --timeout 60 ─► update lines ─► post them ─► again
+                    │ QUESTION <qid>
                     ▼
-        AP question add ... ─► AP flow next --flow <flow> --timeout 60
-                                   │ QUESTION <qid>
-                                   ▼
-        AP question shown <qid> --nudge ─► notify ─► text, last ─► end turn ─► reply ─► AP question answer <qid> --reply
-                                   │
-                                   ▼
-                   continue the worker step (next <session> --worker <label>)
+AP question shown <qid> --nudge ─► notify ─► text, last ─► end turn ─► reply ─► AP question answer <qid> --reply
 ```
-**Note:** the chat sends its own question to the queue, takes it back
-with `flow next`, shows it, ends the turn, answers it and then continues
-the worker step. A session question reaches the runner prompt at
-`question answer`.
+**Note:** the chat runs `flow next` in short chunks and posts the lines
+between them. A question ends the turn, and the reply starts the next one.
 
-The chat shows a question in the same order as in "Relay a Question": the
-text is the last part and the turn ends. The `--timeout 60` calls of
-`flow next` go on in the next turn, which the reply (or the nudge wake
-line) starts.
-
-Run `flow next` in short chunks (`--timeout 60`) while a session works.
-Post the update lines between the chunks. In long work with no session (an
-epic draft, a merge conflict), run `AP flow next --flow <flow> --timeout 0`
-at least each 5 minutes: after 10 minutes with no watch, the watchdog sends
-the idle wake line.
-This is for the inline chat only. A worker of type `watch` never uses short
-chunks ("Route the Worker"). The inline chat runs no `flow handoff`: it is
-also the chat that watches.
+Run `AP flow next --flow <flow> --timeout 60` in short chunks. Post the
+update lines between the chunks. The chat shows a question in the same order
+as in "Relay a Question": the text is the last part and the turn ends. The
+`--timeout 60` calls go on in the next turn, which the reply (or the nudge
+wake line) starts. Never block in `question wait`: nobody else relays the
+question.
 
 ## End the Flow
 
-The publish makes the flow `done`: `design publish` of an epic with every
+The publish makes the flow `done`: the pull request of an epic with every
 story `done`, or the publish of a SIMPLE run that is `done`. `flow next` then
 ends with `FLOW done`.
 
@@ -509,19 +408,20 @@ finished. A new run in a `done` flow opens it again: then watch it again.
 ## Stop the Flow
 
 On "stop", run `AP flow stop --flow <flow>`. On "stop after the current
-task", add `--after-task`. Then stop the finished worker subagents with
-the host tool. See "Stop a Whole Flow" in `control.md`.
+task", add `--after-task`. The conductor stops its sessions and ends. See
+"Stop a Whole Flow" in `control.md`.
 
 ## Reattach
 
 A new chat finds the flows of the repository with `AP flow list --active`
 and continues with `AP flow next --flow <flow>`. A flow that exists never
-waits for the setup gate, also with a restart of a worker. The head
+waits for the setup gate, also after a restart of its conductor. The head
 question comes back with `REPLAY` and its deadline. The wake line
 `autopilot: reattach to flow <flow> (...)` and the hook text name the same
 command. The line `(no chat watches it)` comes from the watchdog, for example
 after a lost network: run `AP flow recover --flow <flow>` first ("Sleep and
-Network Loss" in `recovery.md`).
+Network Loss" in `recovery.md`). The line `(its conductor stopped)` comes
+after 3 restarts of the conductor with no progress ("Recover the Flow").
 
 When a flow that must exist is not in the list, its state can be lost.
 Follow "A Lost State Folder" in `recovery.md`: a flow command with its ID
@@ -532,7 +432,3 @@ After a limit, "Continue where you left off" or a wake-up, check the account
 first, then the quota ("Check the Account First" in `limits.md`). Only then
 wait or continue. `flow next` does the account check. After `ACCOUNT CHANGED`,
 do not wait for the old reset.
-
-The workers of an old chat can be gone with it. When this chat has no
-worker of the flow, run `AP flow recover --flow <flow>` too ("Restart a
-Worker").
