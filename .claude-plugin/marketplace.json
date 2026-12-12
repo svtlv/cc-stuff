@@ -7,7 +7,7 @@
     {
       "name": "autopilot",
       "source": "./autopilot",
-      "description": "Orchestrate worker subagents from task to pull request: triage, plan or epic design, parallel stories, supervised runs with auto-restarts, backlog items; guided runner and router setup"
+      "description": "Drive a task to a pull request with a background driver: triage, plan or epic design, parallel stories, supervised runs with auto-restarts, backlog items; guided runner and router setup"
     },
     {
       "name": "code-explainer",

@@ -395,6 +395,41 @@ class Unwatched(Clocked):
         again = questions.shown(qid)
         self.assertEqual((again['already_shown'], again['auto_answer_in_s']), (True, 500))
 
+    def test_a_watcher_that_died_with_no_end_is_no_watch(self):
+        qid = self.add()
+        self.watcher(pid=dead_pid(), owner='chat-1')  # a killed `flow next`: no `ended`
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+
+    def test_a_driver_timer_sends_one_notice_and_none_in_tests(self):
+        qid = self.add()
+        notices = []
+        with unittest.mock.patch.object(qnudge, 'notify',
+                                        lambda title, text: notices.append((title, text))):
+            with unittest.mock.patch.object(qnudge, 'wake_mode', lambda: 'type'):
+                self.assertEqual(qnudge.unwatched(self.flow), qid)
+                self.assertIsNone(qnudge.unwatched(self.flow))  # its timer runs: no second notice
+            self.assertEqual(len(notices), 1)
+            self.assertEqual(notices[0][0], f'Autopilot question · {self.flow}')
+            self.assertTrue(notices[0][1].startswith('Which store?'), notices)
+            second = self.add('Which cache?')
+            questions.answer(qid, choice=1, by='user')
+            self.assertEqual(qnudge.unwatched(self.flow), second)  # AUTOPILOT_WAKE=off
+            self.assertEqual(len(notices), 1)
+
+    def test_a_driver_timer_is_no_show_to_the_user(self):
+        qid = self.add(decision='triage')
+        self.assertEqual(qnudge.unwatched(self.flow), qid)
+        q = self.stored(qid)
+        self.assertIsNotNone(qshow.unshown_warning(q, 'agent'))  # the user never saw it
+        # the same chat comes back after the watch gap: the head it got before comes again
+        common.write_json(common.flow_dir(self.flow) / 'seen.json', {'head': qid})
+        out = self.next()
+        self.assertEqual((out['question']['qid'], out['question']['not_shown']), (qid, True))
+        shown = questions.shown(qid)  # the chat shows it: the timer keeps its deadline
+        self.assertEqual((shown['already_shown'], 'shown_by' in shown), (True, False))
+        self.assertNotIn('shown_by', self.stored(qid))
+        self.assertIsNone(qshow.unshown_warning(self.stored(qid), 'agent'))
+
     def test_the_time_of_question_extend_wins_and_a_busy_lock_waits(self):
         qid = self.add()
         questions.extend(qid, by='30m')

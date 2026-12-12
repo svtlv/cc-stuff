@@ -74,6 +74,7 @@ These conventions apply to all skills in this repo:
 - **Progressive disclosure:** `SKILL.md` covers the workflow; `references/` files contain detailed API docs, patterns, and examples
 - **User-invoked skills:** Include `argument-hint` and `allowed-tools` for Claude slash commands; Codex uses `$skill-name` and its available tools. Keep shared instructions usable without Claude's Skill or AskUserQuestion tools. Store version information under `metadata`.
 - **Reports (autopilot):** Link each report for the user to "Reports for the User" in `report.md`. Add a new report to that table and to `REPORTS` in `tests/test_autopilot_layout.py`.
+- **Worker guard (autopilot):** Add each new `.md` under `autopilot/skills/` to `GUARDED` in `tests/test_autopilot_layout.py`. No guarded doc names the old worker path (`WORKER_PHRASES` there): the conductor runs each step.
 - **Host capabilities:** Resolve helper paths from the active skill location. Use host-native shell, file, question, and asynchronous-process tools; do not assume Claude background-task notifications exist in Codex.
 
 ## Plugin Naming

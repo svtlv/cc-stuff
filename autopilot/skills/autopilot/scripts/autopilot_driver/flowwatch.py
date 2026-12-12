@@ -176,8 +176,10 @@ class FlowWatch:
             new = head['qid'] != cur.get('head')
             # a new switch: the user can be in a new chat, or away from the open question
             replay = replay or any(x['first'] for x in switches)
-            # a head that an earlier call reported but the chat never marked shown comes again
-            unshown = self.first and not new and not head['shown']
+            # a head that an earlier call reported but the chat never marked shown comes again;
+            # a timer that the conductor started (`shown_by: driver`) is no show to the user
+            unshown = self.first and not new and (
+                not head['shown'] or head.get('shown_by') == 'driver')
             if new or replay or due or unshown:
                 found['question'] = dict(
                     head, replay=bool(replay) and not new, reminder=due, not_shown=unshown,

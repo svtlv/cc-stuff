@@ -369,6 +369,7 @@ class ScenarioCase(EndToEnd):
         recommendation (`by auto`) at the time that the conductor started (`shown_by: driver`)."""
         self.assertFalse((common.flow_dir(self.flow) / 'watcher.json').exists())
         for text in texts:
+            self.assertTrue(self.asked(text), f'no question {text!r} in the queue')
             for q in self.asked(text):
                 with self.subTest(question=text, qid=q['qid']):
                     self.assertEqual((q['state'], q['shown_by'], q['answer']['by']),

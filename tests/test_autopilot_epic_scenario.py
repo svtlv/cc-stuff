@@ -257,7 +257,7 @@ class NoChat(EpicCase):
     """Story 14: a chat that never calls `flow next` and never answers. The conductor starts the
     timer of each question; the flow takes each recommendation at its time and ends. The run
     prompt of story 1 has no safe answer and no recommendation: it waits until the test answers
-    it, and story 2 waits with it."""
+    it, and story 2 (it depends on story 1) waits with it. Story 3 goes on beside them."""
 
     def test_each_recommendation_comes_at_its_time_and_free_text_waits(self):
         reply = Path(self.tmp.name) / 'reply.txt'
@@ -265,8 +265,11 @@ class NoChat(EpicCase):
         self.env.update(AUTOPILOT_TIMEOUTS=f'design={timer}s,draft={timer}s',
                         FAKE_REPLY=str(reply), FAKE_REPLY_STORY='1')
         self.begin()
-        q = self.free_text(lambda: self.assertEqual(
-            self.flow_json(self.flow)['steps']['2']['state'], 'queued'))
+        def waits():
+            steps = self.flow_json(self.flow)['steps']
+            self.assertEqual(steps['2']['state'], 'queued')
+            self.assertNotEqual(steps['3']['state'], 'queued')  # one open question stops no other
+        q = self.free_text(waits)
         self.ended()
         self.unwatched_answers(*DRAFTS, epicexplain.QUESTION)  # before the first `flow next`
         self.assert_epic_done()

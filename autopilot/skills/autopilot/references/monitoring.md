@@ -291,12 +291,10 @@ above stays the same:
 | — | `LIMIT`, `LONG LIMIT`, `WAKE`: the wake-up at a limit reset ("The Wake Path" in `orchestrator.md`) |
 
 `flow next` holds routine lines for up to 30 minutes ("Grouped Updates" in
-`driver.md`). Post the tagged lines as they are, with their tag. A worker reads
-its own session with `AP next <session> --worker <label>`, then hands off the
-wait. The `next` text of
-a story session names the story too: `session <id> · Story 3: UserService
-· run · running` and `[Story 3: UserService] ...` lines. The worker posts
-nothing: only the orchestrator writes to the user.
+`driver.md`). Post the tagged lines as they are, with their tag. The `next`
+text of a story session names the story too: `session <id> · Story 3:
+UserService · run · running` and `[Story 3: UserService] ...` lines. Only the
+orchestrator writes to the user.
 
 ### The Status of All Stories
 

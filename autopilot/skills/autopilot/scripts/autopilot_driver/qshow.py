@@ -20,11 +20,9 @@ CRITICAL = ('triage', 'design', 'decide', 'limit', 'recovery')  # policy keys th
 LABELS = (  # (pattern of the sender label, who waits)
     (r'(design|simple)-\d+(?:-r\d+)?', 'The {0} worker waits for this answer'),
     (r'story-([0-9a-z]+)(?:-r\d+)?', 'The story {0} worker waits for this answer'),
-    (r'orchestrator', 'The flow waits for this answer'),
+    # also the conductor (`decide.DRIVER`) and a decision model (`decision-<ref>`)
+    (r'orchestrator|driver|decision-.+', 'The flow waits for this answer'),
     (r'autopilot', 'The paused work waits for this answer'),  # the login question
-    # the conductor (`decide.DRIVER`) and a decision model (`decision-<ref>`): no worker asks them
-    (r'driver', 'The flow waits for this answer'),
-    (r'decision-.+', 'The flow waits for this answer'),
 )
 
 
@@ -239,7 +237,8 @@ def parse_reply(q, text):
 
 def unshown_warning(q, by):
     """The warning for an agent answer to a critical question that was never shown, else None."""
-    if by != 'agent' or q.get('decision') not in CRITICAL or q.get('shown'):
+    seen = q.get('shown') and q.get('shown_by') != 'driver'  # a driver timer is no show
+    if by != 'agent' or q.get('decision') not in CRITICAL or seen:
         return None
     return (f"question {q['qid']} is critical and was never shown to the user: show every "
             'critical question. Answer it by agent only when the latest message of the user '

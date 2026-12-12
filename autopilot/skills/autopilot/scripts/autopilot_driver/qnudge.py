@@ -75,30 +75,35 @@ def cmd_question_shown(args):
     run_flow_command(show)
 
 
-def unwatched(flow, by='driver'):
+def unwatched(flow):
     """The timer of the head question of a flow that no chat watches; the conductor calls it on
     each pass of an active flow.
 
     A chat starts the timer of the head with `question shown`. With no live `flow next` and no
     watch that ended less than the watch gap ago, nobody does. Then this call runs the sweep (a
     shown head past its deadline takes its recommendation) and starts the timer of the head that
-    is not shown (`shown_by`). A head with no recommendation never expires: it waits for the user.
-    A chat that comes later shows the same head with the time that is left. Returns the qid whose
-    timer started now, else None. A busy queue lock: the next pass tries again.
+    is not shown (`shown_by: driver`) and sends one driver notification of it, so the user knows.
+    A head with no recommendation never expires: it waits for the user. A chat that comes later
+    shows the same head with the time that is left. Returns the qid whose timer started now, else
+    None. A busy queue lock: the next pass tries again.
     """
     watcher = watcher_state(flow)
     if watcher['watched'] or watcher['between_watches']:
         return None
     try:
         with queue_lock(flow, wait=0):
-            head = questions.head_of(questions.sweep(flow))
+            listed = questions.sweep(flow)
+            head = questions.head_of(listed)
             if head is None or head.get('shown') or qshow.never_expires(head):
                 return None
-            head['shown_by'] = by
+            head['shown_by'] = 'driver'
             questions.show(head)
-            return head['qid']
+            shown = questions.view(head, listed)
     except common.LockTimeout:
         return None
+    if wake_mode() != 'off':  # AUTOPILOT_WAKE=off: tests send no notification
+        notify(*qshow.notice(shown))
+    return shown['qid']
 
 
 def chat_knows(flow, q):

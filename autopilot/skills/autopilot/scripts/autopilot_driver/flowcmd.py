@@ -202,8 +202,8 @@ def stop_flow(flow, after_task=False, by='user', reason=None):
             'cancelled': cancelled + settled.get('cancelled', []),
             'stopped_claims': stopped + settled.get('ended_claims', []),
             'state': (load_flow(flow) or {}).get('state'),
-            'next': 'stop the finished worker subagents with the host tool; flow next reports '
-                    'when the flow is stopped'}
+            'next': 'the conductor stops its sessions; flow next reports when the flow is '
+                    'stopped'}
 
 
 def cmd_flow_start(args):

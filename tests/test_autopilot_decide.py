@@ -220,8 +220,8 @@ class Report(Decide):
         self.assertEqual([d['chosen'] for d in out['timeouts']], ['took the default'])
 
 
-class DocumentedCommands(Decide):
-    """The commands that the documents give work with the driver as written."""
+class ConductorCommands(Decide):
+    """The commands that the conductor runs for `decide = 0` and for a run with no place."""
 
     def test_a_flow_decision_of_decide_zero_gives_the_posted_line(self):
         # the decision that the conductor writes for `decide = 0`, through the documented command
@@ -242,6 +242,10 @@ class DocumentedCommands(Decide):
         self.assertEqual((shown['never_expires'], shown['auto_answer_in_s']), (True, None))
         found, head, _ = questions.poll(self.flow)
         self.assertEqual((head['qid'], head['auto_answer_in_s']), (out['qid'], None))
+
+
+class DocumentedCommands(Decide):
+    """The commands that the documents give work with the driver as written."""
 
     def test_the_run_skill_log_command_writes_the_session_decision(self):
         sdir = common.make_dirs(self.state / 'sessions' / '20261201-120000-run-1')

@@ -183,7 +183,7 @@ or ended at triage or at the epic. Follow "Reports for the User" in
 The report has two main parts: first every
 decision made without the user (`without_user`), then the goal and what
 was done. A COMPLEX flow adds the "Epic" line and the "Stories" table.
-Every flow adds the "Subagents" and "Backlog items added" sections.
+Every flow adds the "Decision models" and "Backlog items added" sections.
 
 After the report, also of a SIMPLE flow, run `AP mark-reported --flow <flow>`
 and delete the chat wake cron job, when one exists. Stop the flow watcher and
