@@ -287,6 +287,7 @@ runs the command of an item or asks the user.
 | `nothing to recover: its conductor stopped (<reason>)` | The watchdog gave up after 3 starts with no progress. Read `conductor.log` (the line names it), fix the cause, then run `AP flow conduct --flow <flow>` in the background. |
 | `run here` | Run the command in this chat: a stopped queue answer, a stopped wake-up, the move of an account change, or `AP resume <session>` of a lost decision model. |
 | `BLOCKED` | The reason is `exact resume lost: <reason>`, a journal that cannot be read, a stopped session or a long limit. Do the step below it. It needs the user ("Exact Resume Lost" in `recovery.md`). |
+| An item with a worker brief | The flow has no conductor record: autopilot 2.1.0 started it, or `flow rebuild` made it. No conductor runs it, and no chat worker starts. Tell the user. Run and publish each story that is not done by hand, as for a rebuilt flow ("A Lost State Folder and Mirror" in `recovery.md`). |
 
 On `nothing to recover` with another reason, run `flow next` again: it
 reports a lost session after 3 minutes. Write no command by hand and add no
