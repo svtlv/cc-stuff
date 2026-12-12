@@ -1,7 +1,7 @@
 # Autopilot Story 12: Publish, wait for CI, merge and finish from the driver
 
 ## Overview
-Story 12 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. Story 11 ends each story at the stage `ran`. This story adds the end stages to the conductor (`AP flow conduct`), with no worker and no chat:
+Story 12 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. Story 11 ends each story at the stage `ran`. This story adds the end stages to the conductor (`AP flow conduct`), with no worker and no chat:
 
 ```
 ran ─► publish ─► ci ─► merge ─► ended ─► next ready story (the same pass loop of Story 11)
@@ -21,7 +21,7 @@ Settled open question (recorded in the epic in the last task):
 
 ## Context
 - Files involved (all in `autopilot/skills/autopilot/scripts/autopilot_driver/`): `conductstory.py` (599 lines, cap 600), `conductrec.py`, `conductprompt.py`, `conductfail.py` (the pattern to follow), `decide.py`, `decidejob.py`, `decidecheck.py`, `ciwait.py`, `netwait.py`, `publish.py`, `epicmerge.py`, `steps.py` (`publish_epic`), `flowdone.py`, `epicexplain.py`
-- Also: `autopilot/skills/autopilot-design/references/decision-model.md`, `autopilot/skills/autopilot/references/driver.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md`, `autopilot/README.md`
+- Also: `autopilot/skills/autopilot-design/references/decision-model.md`, `autopilot/skills/autopilot/references/driver.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`, `autopilot/README.md`
 - New modules: `conductend.py` (the end stages, the end rule, the epic step), `conductci.py` (the CI wait), `conductfix.py` (the decision cycle of `ci-failed` and `merge-conflict`), `conductpr.py` (the epic pull request body)
 - Tests: new `tests/test_autopilot_conductor_end.py`, new `tests/test_autopilot_conductor_end_git.py` (INTEGRATION); changed `tests/autopilot_fence.py`, `tests/test_autopilot_conductor_record.py`, `tests/test_autopilot_conductor_story.py`, `tests/test_autopilot_conductor_kill.py` (INTEGRATION), `tests/test_autopilot_decision_job.py`, `tests/test_autopilot_layout.py`
 - Related patterns:
@@ -221,7 +221,7 @@ Settled open question (recorded in the epic in the last task):
 ### Task 9: Documentation
 
 **Files:**
-- Modify: `autopilot/skills/autopilot/references/driver.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md`, `autopilot/README.md`
+- Modify: `autopilot/skills/autopilot/references/driver.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`, `autopilot/README.md`
 - Create (only when a real issue is found): files in `docs/backlog/` and their lines in `docs/backlog/README.md`
 
 - [x] `driver.md`: check the four Code Layout rows and the `conductstory.py` row (done in Tasks 1 to 5; only fix a gap here); add the section "The End Stages" (a diagram with a **Note:**, the stage table, the CI results table, the fix cycle and its limit of two, the driver questions, the epic step); update the `flow conduct` row

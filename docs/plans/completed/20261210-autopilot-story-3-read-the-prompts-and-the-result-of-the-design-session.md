@@ -1,7 +1,7 @@
 # Story 3: Read the prompts and the result of the design session
 
 ## Overview
-Story 3 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. The driver already starts `ralphex --design` and `--design-review` as plan-kind sessions with a `mode` (Story 2). This story teaches the supervisor to read their output:
+Story 3 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. The driver already starts `ralphex --design` and `--design-review` as plan-kind sessions with a `mode` (Story 2). This story teaches the supervisor to read their output:
 
 - Save the design draft (`━━━ Design Draft ━━━`) to a draft file with the actions accept, revise, edited and reject.
 - Give the design draft the `design` response time (60 min, reminder 15 min before).
@@ -117,7 +117,7 @@ Nothing starts these sessions on its own yet (Story 4 does). The story only chan
 **Files:**
 - Modify: `autopilot/skills/autopilot/references/driver.md`
 - Modify: `autopilot/skills/autopilot/references/response-times.md`
-- Modify: `docs/designs/20261209-autopilot-ralphex-design-step.md` (rows 5 and 6; the Story 3 state is set by the flow, not here)
+- Modify: `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (rows 5 and 6; the Story 3 state is set by the flow, not here)
 - Modify: `docs/backlog/20261209-autopilot-design-session-headers.md`
 
 - [x] `driver.md` has a Code Layout diagram and table checked by `tests/test_autopilot_layout.py` against the imports. Story 3 adds methods to `scan.py` (`scan_design`) and prompt fields, and no new module. Check that each module and method row of `driver.md` still matches the imports and `SUPERVISOR_METHODS`; add a row for any new method that the layout test requires, and update the row of `scan.py`

@@ -25,4 +25,4 @@ Found in the code review of Story 12 (plan `20261210-autopilot-story-12-publish-
 
 ## Related work
 
-- Story 12 of docs/designs/20261209-autopilot-ralphex-design-step.md
+- Story 12 of docs/designs/completed/20261209-autopilot-ralphex-design-step.md

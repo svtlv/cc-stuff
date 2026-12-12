@@ -12,7 +12,7 @@ Open questions of this story, settled here:
 | 19 | How does the driver path stay off? | The top-level key `driver_steps = on` in the autopilot config (`~/.config/autopilot/config`, `AUTOPILOT_CONFIG`, or `<repo>/.autopilot/config`). Missing or any other value is off. Story 14 turns it on by default. |
 
 ## Context
-- Epic: `docs/designs/20261209-autopilot-ralphex-design-step.md`, "Story 4", "The design step", "Decisions of this design", open questions 7, 18, 19 and 20.
+- Epic: `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`, "Story 4", "The design step", "Decisions of this design", open questions 7, 18, 19 and 20.
 - Driver package: `autopilot/skills/autopilot/scripts/autopilot_driver/`.
 - Reuse (do not rewrite): `decide.py` (`start`, `advance`, `view`, events in `decidejob.EVENTS`), `decidecheck.py`, `designsession.py` (`cmd_design_create`), `designstart.py` (`start_epic`), `design.py` (`check_design`, `parse_steps`, `waves`), `questions.py` (`add`, `answer`, `design_review`, `flow_questions`), `flows.py` (`claim`, `release`, `worker_lease`, `flow_sessions`, `QUIET_STATES`, `accept_design`), `supervisor/prompts.py` (`fallback_answer`, Story 3 defaults), `answers.py` (`post_answer`), `jobs.py` (detached start), `watchdog.py` (restart pass), `mirror.py` (`MIRRORED`), `flowwatch.py` (the `⏩` line).
 - Skill text: `autopilot/skills/autopilot-design/SKILL.md` keeps only a short Modes row and a pointer. The decision-model mode goes into the new `autopilot/skills/autopilot-design/references/decision-model.md` (SKILL.md already has about 2,500 words, above the 1,500–2,000 limit of `AGENTS.md`). The worker mode and the template text stay until Story 14.
@@ -157,7 +157,7 @@ Open questions of this story, settled here:
 
 ### Task 8: Update documentation
 
-- [x] record the answers to open questions 7, 18 and 19 in the epic table of open questions (`docs/designs/20261209-autopilot-ralphex-design-step.md`, the "Settled" form of the earlier stories). Leave the story state table to the flow (rows 7, 18 and 19 have their **Settled** text; the story state table is unchanged)
+- [x] record the answers to open questions 7, 18 and 19 in the epic table of open questions (`docs/designs/completed/20261209-autopilot-ralphex-design-step.md`, the "Settled" form of the earlier stories). Leave the story state table to the flow (rows 7, 18 and 19 have their **Settled** text; the story state table is unchanged)
 - [x] check that `autopilot/README.md` names the five new modules (`conductrec`, `epicexplain`, `conductprompt`, `conductlaunch`, `conductor`) in its Code Layout table (each task added its rows; `test_the_readme_names_each_module` checks it). Add a "What Is New" entry only if the key or the command is user-facing now; the key is internal until Story 14, so no entry (the table names all five and `conductwatch`; `tests.test_autopilot_layout` passes; no "What Is New" entry)
 - [x] update `AGENTS.md` only if a new internal rule came out of this story (for example the test fence for the conductor); otherwise leave it (the `AUTOPILOT_LAUNCH_METHOD=popen` rule now names a real conductor, and a test that kills one waits for its `Popen` handle)
 - [x] add a backlog item with `AP backlog add` for each real side finding that is out of scope (one file per item in `docs/backlog/`) (`20261210-autopilot-decision-check-inbox-answer.md` and `20261210-autopilot-recover-lost-conductor.md`)

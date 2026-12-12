@@ -1,7 +1,7 @@
 # Autopilot Story 15: Run the SIMPLE flow from the driver
 
 ## Overview
-Story 15 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. Stories 4, 11, 12 and 13 let the conductor (`AP flow conduct`) run an epic with no worker and no chat. This story gives the SIMPLE flow (one story, no epic) the same path, behind the key `driver_steps` (off by default).
+Story 15 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. Stories 4, 11, 12 and 13 let the conductor (`AP flow conduct`) run an epic with no worker and no chat. This story gives the SIMPLE flow (one story, no epic) the same path, behind the key `driver_steps` (off by default).
 
 ```
 flow start/kind --kind simple ─► conductor ─► plan ─► plan check ─► explain ─► decide question ─► place ─► run ─► publish ─► flow done
@@ -250,7 +250,7 @@ Notes of Task 8:
 ### Task 9: Documentation and verify
 
 **Files:**
-- Modify: `autopilot/skills/autopilot/references/driver.md`, `autopilot/README.md`, `AGENTS.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md`, `tests/test_autopilot_layout.py`, `docs/backlog/README.md`
+- Modify: `autopilot/skills/autopilot/references/driver.md`, `autopilot/README.md`, `AGENTS.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`, `tests/test_autopilot_layout.py`, `docs/backlog/README.md`
 - Create (only for a real issue): files in `docs/backlog/`
 
 Documentation steps come first. Then the verify steps run once.

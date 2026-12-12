@@ -9,7 +9,7 @@ priority: P2
 
 ## Evidence
 
-After the epic `docs/designs/20261209-autopilot-ralphex-design-step.md` (Story 14 turns on `driver_steps`), an epic flow runs with no subagent: the conductor and headless decision models (`claude -p`, `codex exec`) do the work. The SIMPLE flow is planned to move to the driver too. Today the user sees a subagent in the Orca sidebar and can talk to it; a subprocess has no such place. The only view is `flow next` in the chat, which costs a chat turn for each status request and scrolls away.
+After the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (Story 14 turns on `driver_steps`), an epic flow runs with no subagent: the conductor and headless decision models (`claude -p`, `codex exec`) do the work. The SIMPLE flow is planned to move to the driver too. Today the user sees a subagent in the Orca sidebar and can talk to it; a subprocess has no such place. The only view is `flow next` in the chat, which costs a chat turn for each status request and scrolls away.
 
 The user decided (2026-12-10): a terminal view is enough for now. Other views (Orca panes for each process, a local web page, `AP open <decision>` to resume a decision model session) may come later, so the data layer must serve them with no change.
 

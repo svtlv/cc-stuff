@@ -23,4 +23,4 @@ Found in Task 7 of Story 14 (plan `20261211-autopilot-story-14-rewrite-the-orche
 
 ## Related work
 
-- Open question 4 of `docs/designs/20261209-autopilot-ralphex-design-step.md`: the driver never starts `design review` on its own; the user names the file.
+- Open question 4 of `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`: the driver never starts `design review` on its own; the user names the file.

@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Story 12 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md` says: with no `gh` or `glab`, the story goes on with no CI wait. The conductor does this. `publish` records `pr_skipped` (`publish.NO_TOOL`), `epicmerge.no_request` accepts such a story when `driver_steps` is on, and the epic ends with the question `Finish with no pull request`.
+Story 12 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` says: with no `gh` or `glab`, the story goes on with no CI wait. The conductor does this. `publish` records `pr_skipped` (`publish.NO_TOOL`), `epicmerge.no_request` accepts such a story when `driver_steps` is on, and the epic ends with the question `Finish with no pull request`.
 
 But `designstart.start_epic` calls `steps.publish_access` first. It raises `gh is not installed: install it and log in (gh auth login), because every story goes through a pull request`. It also refuses a tool that is not logged in, and a host that is not GitHub or GitLab. So an epic never starts in such a repository. The conductor then asks the driver question `design-start` (`Stop the flow`, `Try again`).
 
@@ -27,5 +27,5 @@ Story 14 (plan `20261211-autopilot-story-14-rewrite-the-orchestrator-and-the-doc
 
 ## Related work
 
-- Story 14 of docs/designs/20261209-autopilot-ralphex-design-step.md: it turned `driver_steps` on by default and kept the refusal
+- Story 14 of docs/designs/completed/20261209-autopilot-ralphex-design-step.md: it turned `driver_steps` on by default and kept the refusal
 - 20261211-autopilot-remove-the-worker-path-code.md: it removes the value `off` and the worker code

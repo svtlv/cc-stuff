@@ -1,7 +1,7 @@
 # Autopilot Story 10: start a decision model and read its result
 
 ## Overview
-Add the decision model to the autopilot driver. It is a headless `claude -p` or `codex exec` that runs as a supervised session of kind `decide`. It reads a job file and writes a result file. The driver checks the result against the real state. Nothing calls the module yet, except its tests and the debug command `AP decide start`. This is Story 10 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`.
+Add the decision model to the autopilot driver. It is a headless `claude -p` or `codex exec` that runs as a supervised session of kind `decide`. It reads a job file and writes a result file. The driver checks the result against the real state. Nothing calls the module yet, except its tests and the debug command `AP decide start`. This is Story 10 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`.
 
 Open questions settled by this plan:
 

@@ -1,7 +1,7 @@
 # Release Autopilot 2.2.0 (Story 8)
 
 ## Overview
-Release autopilot 2.2.0, the last story of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. Set the new version everywhere. Add the part "What Is New in 2.2.0" and the upgrade notes to `autopilot/README.md`. Rewrite the body of that README so it no longer describes worker subagents. Check the acceptance criteria of the old backlog item for the ralphex design step, then delete the item.
+Release autopilot 2.2.0, the last story of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. Set the new version everywhere. Add the part "What Is New in 2.2.0" and the upgrade notes to `autopilot/README.md`. Rewrite the body of that README so it no longer describes worker subagents. Check the acceptance criteria of the old backlog item for the ralphex design step, then delete the item.
 
 Settled open question 29 (Which version does the release get?): **2.2.0**. The user decided this at 11:22. Revision 3 of the epic proposed 3.0.0, but the user keeps the version of the epic. Record this answer in the epic table (row 29) in Task 1.
 
@@ -17,7 +17,7 @@ Other decisions of this plan:
   - `autopilot/skills/{autopilot,autopilot-design,autopilot-plan,autopilot-run,autopilot-setup}/SKILL.md` (`metadata.version`)
   - `README.md` (root plugin table row), `autopilot/README.md`
   - `docs/backlog/README.md` and the two backlog items to delete
-  - `docs/designs/20261209-autopilot-ralphex-design-step.md` (row 29 of the open questions)
+  - `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (row 29 of the open questions)
   - `tests/test_autopilot_release.py`, `tests/test_autopilot_setup_hosts.py` (`ReadmeSetup.test_only_new_work_waits`)
 - Sources of truth for the README text: `autopilot/skills/autopilot/references/orchestrator.md`, `driver.md`, `preflight.md`, `recovery.md`.
 - Related patterns: Story 19 of the 2.1.0 epic (`docs/designs/completed/20261206-autopilot-limit-recovery.md`) made the same kind of release. The part "What Is New in 2.1.0" is the pattern. A table row names a change, what it does and a link to a part of the README. Then a **Note:**.
@@ -48,7 +48,7 @@ Other decisions of this plan:
 - Modify: the five `autopilot/skills/*/SKILL.md` files
 - Modify: `README.md` (row of autopilot in the plugin table, and the text of the section "autopilot" at line 58)
 - Modify: `autopilot/README.md`
-- Modify: `docs/designs/20261209-autopilot-ralphex-design-step.md` (row 29 only)
+- Modify: `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (row 29 only)
 - Modify: `tests/test_autopilot_release.py`
 
 - [x] set `"version": "2.2.0"` in both manifests, and `version: "2.2.0"` under `metadata:` in the five `SKILL.md` files

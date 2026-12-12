@@ -1,7 +1,7 @@
 # Autopilot Story 14: rewrite the orchestrator and the docs, and turn the driver on
 
 ## Overview
-Story 14 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. The driver path (the conductor) exists since Stories 4, 11, 12, 13 and 15, but a key keeps it off. This story turns it on and rewrites the texts to match. After it, an epic flow and a SIMPLE flow have no design worker, no story worker, no final worker, no SIMPLE worker, no `WORKER NEEDED` and no worker restart. The chat only watches `flow next`, shows the queue questions and the update lines, and takes the change requests.
+Story 14 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. The driver path (the conductor) exists since Stories 4, 11, 12, 13 and 15, but a key keeps it off. This story turns it on and rewrites the texts to match. After it, an epic flow and a SIMPLE flow have no design worker, no story worker, no final worker, no SIMPLE worker, no `WORKER NEEDED` and no worker restart. The chat only watches `flow next`, shows the queue questions and the update lines, and takes the change requests.
 
 Settled questions (recorded in the epic table in the last task):
 - Q28, what replaces `WORKER NEEDED` and the worker restart for an epic: nothing for the worker. `flow recover` reports a lost session and a dead conductor (its `why` text). The watchdog restarts the conductor. A `flow recover` action that restarts the conductor stays in the backlog item `20261210-autopilot-recover-lost-conductor.md`.

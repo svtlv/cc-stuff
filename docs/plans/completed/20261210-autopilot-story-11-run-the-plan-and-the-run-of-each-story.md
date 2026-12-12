@@ -1,7 +1,7 @@
 # Autopilot Story 11: Run the plan and the run of each story from the driver
 
 ## Overview
-Story 11 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. After `design start`, the conductor (`AP flow conduct`) goes on in the same process with the story stages. For each ready story it makes the worktree, starts the plan session, handles the planner prompts, starts the run and watches it to its end. It needs no worker and no chat. The key `driver_steps` stays off by default, and with it off nothing changes. Publish, CI and merge are Story 12. The conductor stays alive (state `waiting`) while any story is not `done`, `failed` or `blocked`, and it ends only when every story is in one of these states.
+Story 11 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. After `design start`, the conductor (`AP flow conduct`) goes on in the same process with the story stages. For each ready story it makes the worktree, starts the plan session, handles the planner prompts, starts the run and watches it to its end. It needs no worker and no chat. The key `driver_steps` stays off by default, and with it off nothing changes. Publish, CI and merge are Story 12. The conductor stays alive (state `waiting`) while any story is not `done`, `failed` or `blocked`, and it ends only when every story is in one of these states.
 
 Settled open questions (recorded in the epic in the last task):
 - **Q20 (conductor process):** one detached conductor for each flow, started as in Story 4 (`flow kind`, `flow start --kind complex`, the watchdog). It is the same process after `design start`: no new process. The record `conductor.json` gets a map `stories`. The step `stories` follows the step `start`. **End rule:** `conductrec.FINAL` states are never restarted, so the record keeps the state `waiting` while any story is not terminal (a story in stage `ran` waits for the merge of Story 12, and a queued story waits for its dependency). The record becomes `done` only when every story is `done`, `failed` or `blocked` in `flow.json`. The process stays alive and polls, so the "next ready story" path of Story 12 runs in it; a killed process in the state `waiting` is still `pending` for the watchdog.
@@ -16,7 +16,7 @@ Settled open questions (recorded in the epic in the last task):
   - Readers of the claim stage that must check `conductrec` first (AGENTS.md): `recover.py`, `flowtext.py`, `handoff.py`, `flowwatch.py`, `flows.py` (`claim` sets `info['stage']`)
   - `autopilot/skills/autopilot-design/references/decision-model.md` (job text of the events)
   - `autopilot/skills/autopilot/references/driver.md` (Code Layout diagram and table, conductor section)
-  - `docs/designs/20261209-autopilot-ralphex-design-step.md` (Story 11 status, Q20, Q21, the `review-choice` note)
+  - `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (Story 11 status, Q20, Q21, the `review-choice` note)
   - Tests: `tests/test_autopilot_conductor.py`, `tests/test_autopilot_conductor_prompt.py`, `tests/test_autopilot_conductor_record.py`, `tests/test_autopilot_conductor_kill.py` (INTEGRATION), `tests/test_autopilot_layout.py`; new `tests/test_autopilot_conductor_story.py`, `tests/test_autopilot_conductor_rules.py`
 - Related patterns:
   - Conductor steps read the record first; each start finds earlier work first (as `design_sessions` and `find_decision` do).
@@ -164,7 +164,7 @@ Settled open questions (recorded in the epic in the last task):
 ### Task 9: Documentation
 
 **Files:**
-- Modify: `autopilot/skills/autopilot/references/driver.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md`
+- Modify: `autopilot/skills/autopilot/references/driver.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`
 - Create: one file in `docs/backlog/`; modify `docs/backlog/README.md`
 - Modify: `autopilot/README.md` only if user-facing text names the conductor stages
 

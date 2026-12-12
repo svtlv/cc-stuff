@@ -26,5 +26,5 @@ The conductor knows the reset time from `state.json` (`limit.resets`). It could 
 
 ## Related work
 
-- Story 11 of docs/designs/20261209-autopilot-ralphex-design-step.md: the story stages and the `run-failed` decision
+- Story 11 of docs/designs/completed/20261209-autopilot-ralphex-design-step.md: the story stages and the `run-failed` decision
 - [Wake the chat at the reset and continue the flow](../designs/completed/20261206-autopilot-limit-recovery.md)

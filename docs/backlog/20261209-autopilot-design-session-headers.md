@@ -27,4 +27,4 @@ If the real runner prints other headers, the model line of a design session fall
 
 ## Related work
 
-- [Design step of the runner (epic)](../designs/20261209-autopilot-ralphex-design-step.md): Story 2 and Story 3.
+- [Design step of the runner (epic)](../designs/completed/20261209-autopilot-ralphex-design-step.md): Story 2 and Story 3.

@@ -27,5 +27,5 @@ Found in Task 3 of Story 14 (plan `20261211-autopilot-story-14-rewrite-the-orche
 
 ## Related work
 
-- Story 14 of `docs/designs/20261209-autopilot-ralphex-design-step.md`: the conductor on by default
+- Story 14 of `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`: the conductor on by default
 - [Remove the worker-path code of the driver](20261211-autopilot-remove-the-worker-path-code.md): the worker items that a rebuilt flow still gets

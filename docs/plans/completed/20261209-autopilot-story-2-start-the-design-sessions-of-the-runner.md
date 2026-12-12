@@ -16,7 +16,7 @@ Decisions of this plan:
 ## Context
 - Files involved:
   - `autopilot/skills/autopilot/scripts/autopilot_driver/`: `sessions.py` (`new_command`, `launch_session`, `list_sessions`, `session_result`, `cmd_plan`, `cmd_plan_review`), `cli.py` (the `design` sub-parsers), `events.py`, `ini.py`, `resumematch.py`, `capabilities.py`, `doctor.py`, `recover.py`, `supervisor/core.py`, `report.py`
-  - `autopilot/skills/autopilot/references/driver.md` (command table, session record), `autopilot/README.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md` (open question rows 3 and 4)
+  - `autopilot/skills/autopilot/references/driver.md` (command table, session record), `autopilot/README.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (open question rows 3 and 4)
   - Tests: `tests/test_autopilot.py` (fake runner, integration), `tests/test_autopilot_resume.py` (integration), `tests/test_autopilot_recover.py` (integration), `tests/test_autopilot_cli.py`, `tests/test_autopilot_resume_match.py`, `tests/test_autopilot_setup_hosts.py`; a new unit file `tests/test_autopilot_design_session.py`
 - Related patterns: `cmd_plan_review` (an explicit file, `mode: review`), `plan_prompt` (context block), `runner_has_design` and the gate item `epic_runner` from Story 1, the test-only variable `AUTOPILOT_DESIGN=0|1`, the `plan_model` handling in `events.step_pins`
 - Dependencies: Story 1 is merged. The installed runner is ralphex.windows v1.7.0-windows.8. No change to ralphex or agrouter.
@@ -102,7 +102,7 @@ Decisions of this plan:
 ### Task 5: Update the documentation and record the answers
 
 **Files:**
-- Modify: `autopilot/skills/autopilot/references/driver.md`, `autopilot/README.md`, `docs/designs/20261209-autopilot-ralphex-design-step.md`
+- Modify: `autopilot/skills/autopilot/references/driver.md`, `autopilot/README.md`, `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`
 
 - [x] `driver.md`: add the rows `design create` and `design review` to the command table, with the flags, the refusals (no design step, second active session of the same target), the session `mode` values and the rule that a resume uses the same argv; add `mode` to the `list` and start-result fields; note `design_model` in the model-key text. Also add `design create` and `design review` to each list of commands that the gate and `refuse_launch` cover: the line about a `pending` flow (near line 46), the gate table (near line 217) and the `_supervise` line (near line 71). Do not change `orchestrator.md`, `worker.md`, `hosts.md`, `report.md` or `SKILL.md`: the epic changes their prose only in Story 14
 - [x] `autopilot/README.md`: extend the existing row for `design check`, `design start` and the other design commands (near line 567) with `design create` and `design review`, and extend the `plan_model` text (near line 224) with `design_model`. Add no new line elsewhere

@@ -1,7 +1,7 @@
 # Autopilot Story 13: Add change requests
 
 ## Overview
-Story 13 of the epic `docs/designs/20261209-autopilot-ralphex-design-step.md`. The user asks the orchestrator for a change with `AP change add`. The conductor applies it at the next safe point of its target. With `driver_steps` off nothing changes: `change add` refuses and names the manual path of "Mid-Run Requests" in `control.md`.
+Story 13 of the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`. The user asks the orchestrator for a change with `AP change add`. The conductor applies it at the next safe point of its target. With `driver_steps` off nothing changes: `change add` refuses and names the manual path of "Mid-Run Requests" in `control.md`.
 
 Targets and paths (the table of "Decisions of this design"):
 
@@ -257,7 +257,7 @@ Note from Task 8:
 ### Task 9: Verify acceptance criteria and documentation
 
 **Files:**
-- Modify: `autopilot/skills/autopilot/references/driver.md` (one new section; the Code Layout rows exist from Tasks 1, 3 and 6), `autopilot/skills/autopilot/references/limits.md` ("The Session Resume": one new note, no rewrite), `docs/designs/20261209-autopilot-ralphex-design-step.md`
+- Modify: `autopilot/skills/autopilot/references/driver.md` (one new section; the Code Layout rows exist from Tasks 1, 3 and 6), `autopilot/skills/autopilot/references/limits.md` ("The Session Resume": one new note, no rewrite), `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`
 - Create: a backlog file only for a real side finding, with its line in `docs/backlog/README.md`
 
 - [x] `limits.md`: "The Session Resume" says that autopilot makes no commit and no plan edit before a restart, and that the plan content stays the same. The change path does both on purpose. Add one new sentence below the table of inputs (or one new row), with no rewrite of the existing text: a change request makes one commit of the plan path and edits the plan before the resume of a stopped run; a stop after a task leaves no interrupted step, so no session resume is lost; no fetch, pull, rebase or merge of the base happens. Add a test line in the layout or docs test if one checks this file, else none

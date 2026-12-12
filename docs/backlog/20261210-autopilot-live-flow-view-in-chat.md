@@ -9,7 +9,7 @@ priority: P2
 
 ## Evidence
 
-After the epic `docs/designs/20261209-autopilot-ralphex-design-step.md` (Story 14 turns on `driver_steps`), an epic flow runs with no subagent: the conductor and headless decision models (`claude -p`, `codex exec`) do the work. The SIMPLE flow is planned to move to the driver too. Today the user sees a subagent in the Orca sidebar and can talk to it; a subprocess has no such place. The only view is the update lines of `flow next`, posted as chat messages: each costs a chat turn, they scroll away, and a status request is one more turn on a long context.
+After the epic `docs/designs/completed/20261209-autopilot-ralphex-design-step.md` (Story 14 turns on `driver_steps`), an epic flow runs with no subagent: the conductor and headless decision models (`claude -p`, `codex exec`) do the work. The SIMPLE flow is planned to move to the driver too. Today the user sees a subagent in the Orca sidebar and can talk to it; a subprocess has no such place. The only view is the update lines of `flow next`, posted as chat messages: each costs a chat turn, they scroll away, and a status request is one more turn on a long context.
 
 User decisions (2026-12-10):
 

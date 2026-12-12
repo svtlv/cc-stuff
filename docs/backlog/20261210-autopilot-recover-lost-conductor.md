@@ -27,4 +27,4 @@ Story 11 removed the chat worker: `recover.conducted` (`conductrec.owns`) gives 
 
 ## Related work
 
-- Story 14 of docs/designs/20261209-autopilot-ralphex-design-step.md: the watchdog restart becomes the only restart path
+- Story 14 of docs/designs/completed/20261209-autopilot-ralphex-design-step.md: the watchdog restart becomes the only restart path

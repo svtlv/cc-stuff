@@ -32,5 +32,5 @@ Found in Task 1 of Story 14 (plan `20261211-autopilot-story-14-rewrite-the-orche
 
 ## Related work
 
-- Story 14 of `docs/designs/20261209-autopilot-ralphex-design-step.md`: the key on by default, the docs with no worker path
+- Story 14 of `docs/designs/completed/20261209-autopilot-ralphex-design-step.md`: the key on by default, the docs with no worker path
 - [Restart a lost conductor in flow recover](20261210-autopilot-recover-lost-conductor.md): the restart action that replaces the worker restart
