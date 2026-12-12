@@ -1445,13 +1445,14 @@ class DesignSkillDocs(unittest.TestCase):
                 self.assertIn(part, fmt)
         convert = self.flat('SKILL.md').split('## Convert an svtlv Design', 1)[1]
         for part in ('"Convert an svtlv Design" in `design-format.md`', 'AP design check <file>',
-                     'verdict is `ready`', 'format fix', '`AP design review <file> --flow <flow>`',
-                     'A converted epic starts no flow yet'):
+                     'verdict is `ready`', 'format fix', '`AP design review <file>`',
+                     'A converted epic starts no flow yet',
+                     'The design review is new work: follow `preflight.md` first'):
             with self.subTest(convert=part):
                 self.assertIn(part, convert)
         model = ' '.join(self.text('references/decision-model.md').split(
             '\n## Convert an svtlv Design\n', 1)[1].split('\n## ', 1)[0].split())
-        self.assertIn('`AP design review <file> --flow <flow>` is in no job', model)
+        self.assertIn('`AP design review <file>` is in no job', model)
 
     def test_standalone_starts_the_flow_and_the_chat_watches(self):
         skill = self.flat('SKILL.md')

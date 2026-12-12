@@ -568,7 +568,8 @@ def watcher_state(flow):
     ended less than the watch gap ago, so its chat starts the next one in a moment.
     """
     w = read_json(common.flow_dir(flow) / 'watcher.json', {}) or {}
-    watched = bool(w.get('pid')) and common.pid_alive(w.get('pid'))
+    # the process token: a pid that another process uses now is not the watch
+    watched = bool(w.get('pid')) and not common.owner_gone(w.get('pid'), w.get('proc'))
     return {'watched': watched,
             'between_watches': not watched and not w.get('pid') and bool(w.get('ended'))
             and now() - w['ended'] < common.WATCH_GAP_S,

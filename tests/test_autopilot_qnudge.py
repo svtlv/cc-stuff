@@ -385,6 +385,44 @@ class Unwatched(Clocked):
         questions.answer(free, text='nothing', by='user')
         self.assertEqual(self.stored(free)['state'], 'answered')
 
+    def test_a_notice_that_fails_goes_on_to_the_wake_line_of_the_chat(self):
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'reach_flow_chat', return_value=True) as reach:
+            for status, woken in (('sent', False), ('no-tool', True), ('failed', True)):
+                with self.subTest(status=status):
+                    reach.reset_mock()
+                    qid = self.add('What else?', options=None, recommend=None,
+                                   decision='question')
+                    with unittest.mock.patch.object(qnudge, 'notify', return_value=status):
+                        self.assertEqual(qnudge.unwatched(self.flow), qid)
+                    self.assertEqual(reach.call_args_list,
+                                     [unittest.mock.call(self.flow, qid)] if woken else [])
+                    self.assertIn('driver_notified', self.stored(qid))
+                    questions.answer(qid, text='ok', by='user')
+
+    def test_a_notice_and_a_wake_line_that_both_fail_are_sent_again_on_the_next_pass(self):
+        qid = self.add('What else?', options=None, recommend=None, decision='question')
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='failed'), \
+                unittest.mock.patch.object(qnudge, 'reach_flow_chat', return_value=False):
+            self.assertEqual(qnudge.unwatched(self.flow), qid)
+            self.assertNotIn('driver_notified', self.stored(qid))  # no way went through
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify:
+            self.assertEqual(qnudge.unwatched(self.flow), qid)  # the target is back
+            self.assertEqual(notify.call_count, 1)
+            self.assertIsNone(qnudge.unwatched(self.flow))
+        self.assertIn('driver_notified', self.stored(qid))
+
+    def test_a_pid_that_another_process_uses_is_no_watch(self):
+        qid = self.add()
+        me = common.own_token()
+        self.watcher(pid=os.getpid(), proc=me, owner='chat-1')
+        self.assertTrue(flows.watcher_state(self.flow)['watched'])
+        self.watcher(pid=os.getpid(), proc='the token of an older process', owner='chat-1')
+        self.assertFalse(flows.watcher_state(self.flow)['watched'])
+        self.assertEqual(qnudge.unwatched(self.flow), qid)  # the timer starts: nobody watches
+
     def test_a_chat_that_watches_shows_the_head_itself(self):
         qid = self.add()
         self.watcher(pid=os.getpid(), owner='chat-1')  # a live `flow next`
@@ -407,8 +445,8 @@ class Unwatched(Clocked):
     def test_a_driver_timer_sends_one_notice_and_none_in_tests(self):
         qid = self.add()
         notices = []
-        with unittest.mock.patch.object(qnudge, 'notify',
-                                        lambda title, text: notices.append((title, text))):
+        with unittest.mock.patch.object(
+                qnudge, 'notify', lambda title, text: notices.append((title, text)) or 'sent'):
             with unittest.mock.patch.object(qnudge, 'wake_mode', lambda: 'type'):
                 self.assertEqual(qnudge.unwatched(self.flow), qid)
                 self.assertIsNone(qnudge.unwatched(self.flow))  # its timer runs: no second notice
@@ -426,6 +464,21 @@ class Unwatched(Clocked):
                 self.assertIsNone(qnudge.unwatched(self.flow))
             self.assertEqual(len(notices), 2)
             self.assertTrue(notices[1][1].startswith('What else?'), notices)
+
+    def test_a_stop_before_the_notice_sends_it_on_the_next_pass(self):
+        qid = self.add(decision='question', recommend=None, options=None)
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify, \
+                unittest.mock.patch.object(qnudge, 'mark_notified'):  # the conductor stops here
+            self.assertEqual(qnudge.unwatched(self.flow), qid)
+        self.assertNotIn('driver_notified', self.stored(qid))
+        with unittest.mock.patch.object(qnudge, 'wake_mode', return_value='type'), \
+                unittest.mock.patch.object(qnudge, 'notify', return_value='sent') as notify:
+            self.assertEqual(qnudge.unwatched(self.flow), qid)  # the next conductor
+            self.assertEqual(notify.call_count, 1)
+            self.assertIsNone(qnudge.unwatched(self.flow))  # marked: no third notice
+            self.assertEqual(notify.call_count, 1)
+        self.assertIn('driver_notified', self.stored(qid))
 
     def test_a_driver_timer_is_no_show_to_the_user(self):
         qid = self.add(decision='triage')

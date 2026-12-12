@@ -399,7 +399,7 @@ def flow_next(flow, timeout, show=None):
     folder = common.flow_dir(flow)
     owner, tab, agent = host_session_id(), own_tab(), own_agent()
     login = switchreport.LoginFile()  # before the account is read: a later login changes the file
-    me = {'pid': os.getpid(), 'owner': owner, 'started': now()}
+    me = {'pid': os.getpid(), 'proc': common.own_token(), 'owner': owner, 'started': now()}
     with watch_lock(folder):
         watch = FlowWatch(flow)  # reads the cursor after the report of the older call
         old = read_json(folder / 'watcher.json', {}) or {}

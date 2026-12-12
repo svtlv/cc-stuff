@@ -153,7 +153,9 @@ expires before the user saw it.
 - A head that is not shown never expires while a chat watches the flow.
   When no chat watches (no live `flow next`, and no watch ended in the last
   3 min), the conductor starts the timer of the head at its next pass and
-  sends one driver notification. A head with no recommendation gets the
+  sends one driver notification. A `pending` flow has no conductor yet, so
+  the triage head has no deadline until the chat shows it. When the notification fails or the system
+  has no tool for it, it also sends the wake line to the chat of the flow. A head with no recommendation gets the
   notification too, but no deadline: it waits for the user. A shown head that
   comes back to a new chat (`REPLAY`) keeps its deadline. A shown head with
   no reply comes back once as `REPOST` ("Reminders" below).

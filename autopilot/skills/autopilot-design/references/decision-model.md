@@ -425,7 +425,7 @@ some steps have no `**Done when:**` line. `design check` reports each one.
 In a `design-format` job, the converted file then goes back to the
 conductor: it checks the file again and asks the design-review question. The
 decision model starts no design review of the runner:
-`AP design review <file> --flow <flow>` is in no job. The driver never
+`AP design review <file>` is in no job. The driver never
 starts it on its own (open question 4 of the epic).
 
 ## The Outcomes

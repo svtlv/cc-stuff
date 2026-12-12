@@ -1346,7 +1346,7 @@ class GateInTheSkills(TextCase):
                 ('autopilot', ('A continued flow has no gate', 'For new work',
                                'also after a wake line')),
                 ('autopilot-design', ('Standalone new work only',
-                                      'An existing flow and `--convert` skip it')),
+                                      'An existing flow skips it. `--convert` skips it until the design review of its step 5')),
                 ('autopilot-plan', ('For new work',
                                     'With a flow id (the inline mode of a flow), skip it')),
                 ('autopilot-run', ('For a new run', 'Skip it with a flow id (the inline mode of '

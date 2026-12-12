@@ -81,7 +81,7 @@ latest stable version.
 ## Step 0 — Setup Gate
 
 Standalone new work only: follow `preflight.md` first. An existing flow
-and `--convert` skip it.
+skips it. `--convert` skips it until the design review of its step 5.
 
 ## Step 1 — Start the Flow
 
@@ -141,11 +141,17 @@ design without `**Depends on:**` lines.
 3. Run `AP design check <file>` again until the verdict is `ready`.
    Compare its `waves` with the graph.
 4. Report the file, its stories and its waves. Do not commit the file.
+5. The design review is new work: follow `preflight.md` first. Then run
+   `AP design review <file>` with no `--flow`. If the driver refuses with
+   an open setup item, follow `preflight.md` for it and run the command
+   again. It starts a standalone review session and prints its id.
+   Watch that id with `AP next <session>` and relay its questions as
+   "The Loop" in `monitoring.md` says. Show the review result to the
+   user. Do not use a flow of the user: a done flow would open again.
 
-A converted epic starts no flow yet. The runner's design review of the
-file (`AP design review <file> --flow <flow>`) needs a flow of kind
-complex, and the conductor of such a flow starts its own design session
-from the task. So do not start a flow for the file.
+A converted epic starts no flow yet. The conductor of a flow starts its
+own design session from the task, so it never starts the epic from this
+file (backlog item `20261211-autopilot-converted-epic-has-no-flow`).
 
 ## Rules
 

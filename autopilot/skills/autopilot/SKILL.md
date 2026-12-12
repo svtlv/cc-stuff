@@ -63,7 +63,9 @@ The flow keeps going when the user steps away:
 - every critical question goes through the flow's question queue with a
   recommendation. The queue shows one question at a time. Its timer starts
   when the question is shown: 15 min for triage, 60 min for the epic and
-  for the decision to implement. With no chat, the conductor starts it;
+  for the decision to implement. With no chat, the conductor starts it once
+  triage has passed. The triage question has no conductor yet: show it
+  before the chat leaves;
 - the driver keeps the flow state on disk, so the watchdog starts a lost
   conductor again and a new chat continues with `AP flow next`
   (`references/control.md`);

@@ -292,6 +292,28 @@ class ConductorPass(CheckCase):
         [argv] = launched
         self.assertEqual(argv[2:], ['flow', 'conduct', '--flow', FLOW, '--by', 'watchdog'])
 
+    def test_a_damaged_flow_file_does_not_stop_the_scan_for_the_launch_intent(self):
+        """A flow.json with a list or a number has no intent: the other flows are still found."""
+        (common.flow_dir(FLOW) / conductrec.RECORD).unlink()
+        for text in ('[1, 2]', '5', 'null', '"x"', '[]'):
+            bad = common.flow_dir('flow-20261212-000000-bad0', create=True)
+            (bad / 'flow.json').write_text(text, encoding='utf-8')
+            self.assertEqual(conductwatch.record_flows(), [], text)
+        self.flow(repo=str(self.repo), stage='design', conduct=True)
+        self.assertEqual(conductwatch.record_flows(), [FLOW])
+
+    def test_a_flow_with_the_launch_intent_and_no_record_gets_its_conductor(self):
+        """`flow start` stopped after the one write of flow.json and before the record."""
+        (common.flow_dir(FLOW) / conductrec.RECORD).unlink()
+        self.assertEqual(conductwatch.record_flows(), [])
+        self.assertFalse(conductwatch.has_work())
+        self.flow(repo=str(self.repo), stage='design', conduct=True)
+        self.assertEqual(conductwatch.record_flows(), [FLOW])
+        self.assertTrue(conductwatch.has_work())
+        self.assertIsNotNone(conductrec.read(FLOW))
+        self.assert_found(watchdog.RESTARTED, 'its conductor started again (popen)', True)
+        self.assertEqual(self.starts, [(FLOW, 'watchdog')])
+
     def test_a_done_stopping_or_finished_flow_starts_nothing(self):
         for info in ({'state': 'done'}, {'state': 'stopping'}, {'state': 'stopped'},
                      {'epic': {'pr': 'https://example.invalid/pr/1'},

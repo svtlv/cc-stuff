@@ -20,8 +20,8 @@ from . import (
 from .cleanup import clean_flow
 from .control import stop_session
 from .flows import (
-    edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, PENDING, release,
-    run_flow_command, set_step, start_flow, step_id, with_lease, claim)
+    edit_flow, FIRST_STAGE, flow_sessions, FlowError, KINDS, load_flow, new_flow_id, PENDING,
+    release, run_flow_command, set_step, start_flow, step_id, with_lease, claim)
 from .gitlock import idle_git_lock
 
 
@@ -33,6 +33,10 @@ def set_kind(flow, kind, reason=None):
     """Record the triage result of a pending flow (once): simple (one story) or complex (an epic)."""
     if kind not in KINDS:
         raise FlowError(f"bad kind {kind!r}: use {' or '.join(KINDS)}")
+    if interrupted_start(flow, kind):  # a retry after a stop between the kind and the record
+        conductor = start_conductor(flow, kind, 'flow-kind')
+        out = {'flow': flow, 'kind': kind, 'stage': FIRST_STAGE[kind]}
+        return dict(out, conductor=conductor) if conductor else out
     if kind == 'complex' and (load_flow(flow) or {}).get('kind') == PENDING:
         # only a pending flow gets the upgrade error: any other flow gets "already recorded"
         # below. The check runs before the flow lock, as it can start the version process
@@ -53,6 +57,27 @@ def set_kind(flow, kind, reason=None):
     return dict(out, conductor=conductor) if conductor else out
 
 
+def interrupted_start(flow, kind):
+    """True for an active flow that has this kind already but no conductor record, with
+    `driver_steps` on: the first `flow kind` stopped between its two writes (the kind, then the
+    record). The watchdog looks only at flows with a record, so the same call starts the
+    conductor now (it is a retry and it changes no kind). A flow of the worker path (autopilot
+    2.1.0) has the kind too and no record, but it has stories, claims or sessions: the retry
+    starts no conductor there, as a second design would run beside the stories of the first."""
+    info = load_flow(flow) or {}
+    return (info.get('kind') == kind and kind in KINDS and (info.get('state') or 'active') == 'active'
+            and timing.driver_steps(info.get('repo')) and conductrec.read(flow) is None
+            and not info.get('steps') and not info.get('workers') and not flow_sessions(flow))
+
+
+def note_conductor(flow, kind):
+    """Write the record `conductor.json` of a flow that gets a conductor (a simple or complex kind
+    with `driver_steps` on); no change for a pending flow or the key off. start_conductor calls
+    it again: the write is the same."""
+    if kind in KINDS and timing.driver_steps((load_flow(flow) or {}).get('repo')):
+        conductrec.update(flow)
+
+
 def start_conductor(flow, kind, by):
     """Start the conductor of a simple or complex flow when `driver_steps` is on in the repository
     of the flow (Stories 4 and 15); its start result, or None (a pending flow or the key off: no
@@ -64,7 +89,7 @@ def start_conductor(flow, kind, by):
     command: the kind of the flow is recorded already."""
     if kind not in KINDS or not timing.driver_steps((load_flow(flow) or {}).get('repo')):
         return None
-    conductrec.update(flow)
+    note_conductor(flow, kind)
     watchdogjob.session_start(common.flow_dir(flow))
     try:
         started = conductlaunch.start(flow, by)
@@ -224,8 +249,15 @@ def cmd_flow_start(args):
 
     def start():
         # the runner flags of the request: the conductor starts the design session with them
-        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan,
-                          record={'cli_args': cli_args}, path_rule=True)
+        # `conduct` is the launch intent, in the one write of flow.json: a stop before the
+        # record leaves a flow that the watchdog gives a record and a conductor (`conductwatch`)
+        intent = {'conduct': True} if args.kind in KINDS and timing.driver_steps(repo) else {}
+        flow = new_flow_id()
+        if intent:  # the watchdog runs before the flow exists: a stop after the write is recovered
+            watchdogjob.session_start(common.flow_dir(flow))
+        info = start_flow(args.kind, task, repo, base_branch=args.base, plan=plan, flow=flow,
+                          record={'cli_args': cli_args, **intent}, path_rule=True)
+        note_conductor(info['flow'], info['kind'])
         # a switch before the first `flow next` is then a switch too
         if info['owner']:
             chataccount.record_chat(info['flow'], info['owner'])

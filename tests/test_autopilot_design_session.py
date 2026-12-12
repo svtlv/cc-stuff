@@ -347,6 +347,15 @@ class DesignSessionTests(LaunchCase):
             _, error = self.run_cmd(designsession.cmd_design_review, file=name)
             self.assertIn('session already active for this target', error, name)
 
+    def test_a_design_review_with_no_flow_is_a_standalone_session(self):
+        with unittest.mock.patch.object(designsession, 'require_setup'):  # the gate has its own tests
+            result, error = self.run_cmd(designsession.cmd_design_review, flow=None,
+                                         file='docs/designs/x.md')
+        self.assertIsNone(error)
+        meta = self.meta(result)
+        self.assertEqual(meta.get('mode'), 'design-review')
+        self.assertNotIn('queue_prompts', meta)  # no flow.json: the chat watches the session
+
     def test_a_plan_and_a_plan_review_never_block_a_design_start(self):
         self.make_flow()
         review = unittest.mock.Mock(flow='f1', max_restarts=2, cli_args=[],
@@ -418,8 +427,8 @@ class ParserTests(unittest.TestCase):
         args = parser.parse_args(['design', 'review', 'e.md', '--flow', 'f', '--max-restarts', '4'])
         self.assertEqual((args.file, args.flow, args.max_restarts), ('e.md', 'f', 4))
         self.assertIs(args.fn, designsession.cmd_design_review)
-        for argv in (['design', 'create', '--flow', 'f'], ['design', 'create', '--desc', 'x'],
-                     ['design', 'review', 'e.md']):
+        self.assertIsNone(parser.parse_args(['design', 'review', 'e.md']).flow)  # standalone
+        for argv in (['design', 'create', '--flow', 'f'], ['design', 'create', '--desc', 'x']):
             with self.subTest(argv=argv), unittest.mock.patch('sys.stderr'):
                 with self.assertRaises(SystemExit):
                     parser.parse_args(argv)
@@ -631,7 +640,7 @@ class DecisionModelText(unittest.TestCase):
     def test_the_reference_has_the_svtlv_conversion_and_the_design_review(self):
         convert = self.section('Convert an svtlv Design')
         for part in ('"Convert an svtlv Design" in `design-format.md`', '**Depends on:**',
-                     'AP design review <file> --flow <flow>', '`waves`'):
+                     'AP design review <file>', '`waves`'):
             with self.subTest(part=part):
                 self.assertIn(part, convert)
 
