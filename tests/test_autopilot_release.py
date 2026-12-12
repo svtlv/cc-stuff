@@ -231,6 +231,12 @@ class BodyDescribesTheDriver(unittest.TestCase):
         self.assertTrue(parts['new'] and parts['old'] and parts['rest'])
         self.assertIn('### Upgrade Notes', parts['new'])
 
+    def test_route_reuse_names_the_executor_like_decideroute_reusable(self):
+        """`decideroute.reusable` also compares the host, so the README says so."""
+        text = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
+        self.assertEqual(text.count('same job, brief and executor'), 2)
+        self.assertNotIn('same job and brief', text)
+
     def test_the_rest_names_no_worker_but_the_legacy_commands(self):
         for number, line in enumerate(readme_parts()['rest'], 1):
             if line.startswith(LEGACY_ROWS):
@@ -332,6 +338,17 @@ class BacklogAndConfig(unittest.TestCase):
         for name in names:
             with self.subTest(item=name):
                 self.assertTrue((folder / name).is_file())
+
+    def test_the_relative_links_of_the_readme_point_to_files_that_exist(self):
+        """Also the links to the completed plans, not only the item files."""
+        folder = ROOT / 'docs/backlog'
+        readme = (folder / 'README.md').read_text(encoding='utf-8')
+        links = [l.split('#')[0] for l in re.findall(r'\]\(([^)\s]+)\)', readme)
+                 if not l.startswith(('http', '#', 'mailto:'))]
+        self.assertTrue(links)
+        for link in links:
+            with self.subTest(link=link):
+                self.assertTrue((folder / link).exists())
 
     def test_the_item_of_the_readme_rewrite_is_gone_with_its_line(self):
         """Task 2 of the plan of Story 8 did the work of this item."""
