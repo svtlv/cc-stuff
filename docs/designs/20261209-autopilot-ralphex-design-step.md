@@ -24,7 +24,7 @@
 | 13 | Add change requests | 11 | done | `docs/plans/20261210-autopilot-story-13-add-change-requests.md` | `feature/autopilot-ralphex-design-step-13-add-change-requests` | [#35](https://github.com/svtlv/cc-stuff/pull/35) |
 | 9 | Route each decision model start with agrouter | 10, 13 | done | `docs/plans/20261211-autopilot-story-9-route-each-decision-model-start.md` | `feature/autopilot-ralphex-design-step-9-route-each-decision-model-start-with-agr` | [#36](https://github.com/svtlv/cc-stuff/pull/36) |
 | 15 | Run the SIMPLE flow from the driver | 11, 12, 13 | done | `docs/plans/20261211-autopilot-story-15-run-the-simple-flow-from-the-driver.md` | `feature/autopilot-ralphex-design-step-15-run-the-simple-flow-from-the-driver` | [#38](https://github.com/svtlv/cc-stuff/pull/38) |
-| 14 | Rewrite the orchestrator and the docs, and turn the driver on | 4, 9, 11, 12, 13, 15 | queued | — | — | — |
+| 14 | Rewrite the orchestrator and the docs, and turn the driver on | 4, 9, 11, 12, 13, 15 | done | `docs/plans/20261211-autopilot-story-14-rewrite-the-orchestrator-and-the-docs-and-turn-the-driver-on.md` | `feature/autopilot-ralphex-design-step-14-rewrite-the-orchestrator-and-the-docs-an` | [#39](https://github.com/svtlv/cc-stuff/pull/39) |
 | 8 | Release Autopilot 2.2.0 | 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15 | queued | — | — | — |
 <!-- /autopilot:steps -->
 
