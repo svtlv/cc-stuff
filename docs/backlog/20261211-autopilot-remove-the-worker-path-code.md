@@ -16,7 +16,7 @@ The driver still holds the code of that path:
 - the claims of chat workers in `flows` (`flow claim`, `flow release`, the restart count of a lost worker); the conductor keeps its own claim `driver` (`conductrec.LABEL`)
 - `handoff.py` (`flow handoff`, `handoff.needed`) and the `WORKER NEEDED` line of `flowtext.py`
 - the worker briefs of `recoverbrief.py` and the worker items of `recover.py` (the items that `recoverchat.py` gives to the chat stay)
-- `AP route-agent` (`cli.py`) for the model of a worker subagent
+- `AP route-agent` (`cli.py`) for the model of a worker subagent. [Side work in a routed subagent](20261213-autopilot-side-work-subagents.md) can use it: decide that item first
 - the value `off` in `timing.driver_steps`, and the idle reason `driver_steps is off` of `simplestory.idle_reason` and `conductor.conduct`
 
 The tests of that path set the key off in their own config with `autopilot_ready.driver_off` or a direct `driver_steps = off` write. Some subprocess tests that only read the flow file use `driver_off` too, because a subprocess cannot fake the conductor launch.
