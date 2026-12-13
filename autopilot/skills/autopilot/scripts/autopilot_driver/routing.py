@@ -255,7 +255,7 @@ def failure_text(reason):
     return ' '.join(str(reason).split())[:160]
 
 
-UNSAFE_KEYS = ('url', 'api_key', 'classifier_provider')
+UNSAFE_KEYS = ('api_key', 'classifier_provider')
 
 
 def known_provider_line(line):
@@ -269,7 +269,10 @@ def known_provider_line(line):
 
 
 def repo_classifier_keys(repo):
-    """The keys `url`, `api_key` and `classifier_provider` that the repository agrouter config sets.
+    """The keys `api_key` and `classifier_provider` that the repository agrouter config sets.
+
+    A classifier `url` is allowed: the owner of the repository chooses the endpoint, and the
+    runs of the runner use the same `url`, so a refusal here would not keep the key back.
 
     The key `classifier_provider` is in the list because agrouter sends the key of the user
     (`AGROUTER_CLASSIFIER_API_KEY`) to the provider that is selected, so a repository must not
@@ -318,8 +321,8 @@ def ask_agrouter(host, brief, repo, catalog, full_id=False):
                             + ' '.join(str(exc).split())[:160], fail=FAIL_CONFIG)
     if unsafe:
         return host_default(f'the repository agrouter config sets {", ".join(unsafe)}: the '
-                            'classifier key and the brief go only to a classifier of the user '
-                            'settings, so agrouter was not called', fail=FAIL_CONFIG)
+                            'classifier key comes only from the user settings and the provider '
+                            'must be a known one, so agrouter was not called', fail=FAIL_CONFIG)
     program = find_program(common.ROUTER, repo)
     if not program:
         return host_default(f'{common.ROUTER} was not found on the PATH (a file of the '

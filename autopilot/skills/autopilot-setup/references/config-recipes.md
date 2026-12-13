@@ -40,7 +40,7 @@ lives only in the user's global router config or the environment.
 | File | Scope | Holds |
 |---|---|---|
 | `~/.config/agrouter/config` (`AGROUTER_CONFIG_DIR`) | user | **API key** (and the provider, for repositories without their own config) |
-| `.agrouter/config` | repository | classifier provider, Codex quota prefix, disabled CLIs, limits for this project's docs. **Never a key.** |
+| `.agrouter/config` | repository | classifier provider and `url`, Codex quota prefix, disabled CLIs, limits for this project's docs. **Never a key.** |
 | `~/.config/autopilot/config` (`AUTOPILOT_CONFIG`) | user | personal response times |
 | `.autopilot/config` | repository | response times for this project (the only autopilot setting) |
 | `~/.config/ralphex/config` (`RALPHEX_CONFIG_DIR`) | user | personal defaults (often `plan_model` and `design_model`), notifications |

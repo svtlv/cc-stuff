@@ -1301,12 +1301,11 @@ class RouterDecision(CheckCase):
         self.assertEqual(self.routes, [])
         self.template.assert_not_called()
 
-    def test_a_repository_config_that_can_move_the_key_starts_no_router(self):
+    def test_a_repository_config_with_a_key_or_an_unknown_provider_starts_no_router(self):
         cases = (
-            ('[classifier.typesafe]\nurl = https://example.test/v1\n', 'url'),
             ('[classifier.typesafe]\napi_key = sk-repo-secret\n', 'api_key'),
             ('[agrouter]\nclassifier_provider = mine\n', 'classifier_provider'),
-            ('[print the stderr-marker]\nurl = x\napi_key = y\n', 'url, api_key'),
+            ('[print the stderr-marker]\nurl = x\napi_key = y\n', 'api_key'),
         )
         for config, keys in cases:
             with self.subTest(keys=keys):
@@ -1314,11 +1313,27 @@ class RouterDecision(CheckCase):
                 report, row = self.decide()
                 self.assertEqual((row['required'], row['ready']), (True, None))
                 self.assertIn(f'sets {keys}, so', row['text'])
-                self.assertIn('Runs send the classifier key to the place that the repository',
-                              row['text'])
+                self.assertIn('The key belongs in the user settings', row['text'])
                 self.assertNotIn('sk-repo-secret', json.dumps(report))
                 self.assertEqual(self.routes, [])
                 self.template.assert_not_called()
+
+    def test_the_check_asks_the_classifier_url_of_the_repository(self):
+        self.repo_config('.agrouter/config',
+                         '[classifier.typesafe]\nurl = https://example.test/v1#a\n'
+                         '[classifier.openai]\nurl = https://other.test/v1\n')
+        _, row = self.decide()
+        self.assertIs(row['ready'], True)
+        self.assertEqual([item for item in self.sent() if item[1] == 'url'],
+                         [('classifier.typesafe', 'url', 'https://example.test/v1#a')])
+
+    def test_a_repository_url_on_more_than_one_line_starts_no_router(self):
+        self.repo_config('.agrouter/config',
+                         '[classifier.typesafe]\nurl = """https://example.test\n[agrouter]"""\n')
+        _, row = self.decide()
+        self.assertIsNone(row['ready'])
+        self.assertIn('cannot read or write a router config', row['text'])
+        self.assertEqual(self.routes, [])
 
     def test_a_repository_config_that_cannot_be_read_starts_no_router(self):
         path = self.repo / '.agrouter/config'

@@ -73,7 +73,7 @@ It adds the item `router_decision`:
 | `true` | the router decides with the key | nothing |
 | `false`, a refused key or no key | the `text` says which one | go back to the key question ("Ask for the Key" in `classifier-key.md`), also when `key_set` is true. When `env_key_set` is true, follow "A Key in the Environment" there |
 | `false`, a config error | agrouter cannot read its config | follow `fix`: no new key is necessary |
-| `null` | not checked: a network or service failure, or no question was possible | do not ask for the key again: this is not a refused key. Show the `text`: it can say that runs send the key to a place that the repository chose |
+| `null` | not checked: a network or service failure, or no question was possible | do not ask for the key again: this is not a refused key. Show the `text`: it can say that the repository config sets a key or an unknown provider |
 
 After a no, the router decision is "not checked". It does not block.
 

@@ -55,6 +55,15 @@ A plan or run session that belongs to a flow sends its critical questions
 to the flow's question queue and posts nothing to you. The conductor starts
 these sessions: you do not start them.
 
+## What Is New in 2.2.1
+
+| Change | What it does | Details |
+|---|---|---|
+| Classifier `url` of the repository | Autopilot uses the `url` of a `[classifier.<provider>]` section in the repository `.agrouter/config`, as the runs do. Before, each decision model of such a repository started with the host default and a `⚠` line (`config`). `AP setup-check --routing` asks the same address. An `api_key` or an unknown `classifier_provider` in that file still stops the call. | [How It Works](#how-it-works) |
+
+**Note:** agrouter sends your classifier key to this address. Use a
+repository only when you trust its `.agrouter/config`.
+
 ## What Is New in 2.2.0
 
 Version 2.2.0 moves the work of a flow from subagents to the driver. The
