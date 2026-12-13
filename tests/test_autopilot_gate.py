@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 import autopilot_ready  # noqa: E402
 from autopilot_driver import (capabilities, cli, common, conductlaunch, control,  # noqa: E402
-                              doctor, flowcmd, flows, gate, journal, notify, plancmd, runcmd,
+                              doctor, flowcmd, flows, gate, ini, journal, notify, plancmd, runcmd,
                               sessions,
                               templaterecord, toolcheck, tools)
 
@@ -492,6 +492,52 @@ class RequiredItems(GateCase):
         self.assertIn('No router', item['fix'])
         with mock.patch.dict(os.environ, {'AGROUTER_CLASSIFIER_API_KEY': KEY}):
             self.assertEqual(self.names(), [])
+
+    def test_a_classifier_setting_in_the_repository_config_that_belongs_to_the_user(self):
+        self.routed()
+        path, user = self.repo / '.agrouter/config', str(self.tmp / 'agrouter/config')
+        cases = (
+            ('url', '[classifier.typesafe]\nurl = https://secret.example/v1\n',
+             ('config-unset .agrouter/config url --section classifier.typesafe', user)),
+            ('url', '[classifier.typesafe]\nurl = x\n[classifier.openai]\nurl = y\n',
+             ('--section classifier.typesafe', '--section classifier.openai')),
+            ('url', '[secret.example]\nurl = x\n', ('comment the line out: agrouter knows',)),
+            ('api_key', '[classifier.openai]\napi_key = sk-secret.example\n',
+             ('delete the line', 'Make a new key', user)),
+            ('classifier_provider', '[agrouter]\nclassifier_provider = secret.example\n',
+             ('typesafe or openai',)),
+        )
+        for key, text, parts in cases:
+            with self.subTest(text=text):
+                self.write(path, text)
+                # an unknown provider has no key too: the classifier_key item is there as before
+                item, = [i for i in self.items() if i['item'] != 'classifier_key']
+                self.assertEqual(item['item'], f'router_place:{key}')
+                self.assertIn(f'`{key}`', item['text'])
+                for part in parts:
+                    self.assertIn(part, item['fix'])
+                self.assertNotIn('secret.example', json.dumps(item))
+        self.write(path, cases[0][1] + 'api_key = x\n')
+        self.assertEqual(self.names(), ['router_place:url', 'router_place:api_key'])
+
+    def test_the_fix_of_a_classifier_address_closes_the_item(self):
+        self.routed()
+        path = self.repo / '.agrouter/config'
+        self.write(path, '[agrouter]\nclassifier_provider = openai\n'
+                         '[classifier.openai]\nurl = https://api.openai.com/v1/decisions\n')
+        self.set_key()
+        self.write(self.tmp / 'agrouter/config', f'[classifier.openai]\napi_key = {KEY}\n'
+                                                 'url = https://proxy.example/v1\n')
+        self.assertEqual(self.names(), ['router_place:url'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            ini.cmd_config_unset(argparse.Namespace(file=str(path), key='url',
+                                                    section='classifier.openai'))
+        self.assertEqual(self.names(), [])
+
+    def test_a_repository_without_the_router_can_keep_its_classifier_settings(self):
+        self.direct()
+        self.write(self.repo / '.agrouter/config', '[classifier.typesafe]\nurl = x\n')
+        self.assertEqual(self.names(), [])
 
     def test_each_missing_repository_config_alone(self):
         self.routed()

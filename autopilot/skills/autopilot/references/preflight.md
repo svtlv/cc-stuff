@@ -77,7 +77,7 @@ These fast checks take a few seconds:
 
 | Check | Required |
 |---|---|
-| The classifier key, the repository configs, the notification settings | yes |
+| The classifier key, the place of the classifier settings, the repository configs, the notification settings | yes |
 | The config changes of a new tool version (`config:<id>`) | a removed or invalid setting |
 | Each needed tool and repository tool starts, on the `PATH` of a run | yes |
 | The agent logins | one usable agent |

@@ -73,7 +73,7 @@ It adds the item `router_decision`:
 | `true` | the router decides with the key | nothing |
 | `false`, a refused key or no key | the `text` says which one | go back to the key question ("Ask for the Key" in `classifier-key.md`), also when `key_set` is true. When `env_key_set` is true, follow "A Key in the Environment" there |
 | `false`, a config error | agrouter cannot read its config | follow `fix`: no new key is necessary |
-| `null` | not checked: a network or service failure, or no question was possible | do not ask for the key again: this is not a refused key. Show the `text`: it can say that the repository config sets a key or an unknown provider |
+| `null` | not checked: a network or service failure, or no question was possible | do not ask for the key again: this is not a refused key. Show the `text`: it can say that runs send the key to a place that the repository chose |
 
 After a no, the router decision is "not checked". It does not block.
 
@@ -138,6 +138,7 @@ build check:
 | `agent:codex` with `codex sandbox:` in its `text` | "The Codex Sandbox" in `tool-check.md`: show the `fix` commands, wait for "done" and check again |
 | `repo_config:<path>` | Stage 4 (`repo-config.md`) |
 | `classifier_key`, `router_decision` with a refused key or no key | Stage 5 (`classifier-key.md`) |
+| `router_place:*` | "The Place of Each Setting" in `classifier-key.md` |
 | `notify:*` | "A Setting That Stops Runs" in `notifications.md` |
 | `config:<id>` | "A Removed or Invalid Setting" in `config-updates.md`, then `AP config-changes`, which checks the file again |
 | `git_login`, `git_push` | the `fix` of the item. A step in a browser or a terminal is a step of the user: "When Setup Cannot Install a Tool" in `tool-check.md` |

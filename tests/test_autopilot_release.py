@@ -153,7 +153,7 @@ class WhatIsNew(unittest.TestCase):
         self.assertEqual(text.count(PATCH_HEADING + '\n'), 1)
         self.assertLess(text.index('\n## Skills\n'), text.index(PATCH_HEADING))
         self.assertLess(text.index(PATCH_HEADING), text.index(NEW_HEADING))
-        for word in ('`url`', '.agrouter/config', 'AP setup-check --routing'):
+        for word in ('`url`', '.agrouter/config', 'AP setup-check', 'router_place'):
             with self.subTest(word=word):
                 self.assertIn(word, whats_new(PATCH_HEADING))
 

@@ -19,7 +19,7 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli, common, ini, mirror, routing  # noqa: E402
+from autopilot_driver import classifier, cli, common, ini, mirror, routing  # noqa: E402
 
 CLAUDE = [
     {'name': 'claude-opus-5-5', 'aliases': 'opus', 'efforts': ['low', 'high', 'max'], 'about': ''},
@@ -246,21 +246,12 @@ class RepositoryClassifier(RouteCase):
         (self.tmp / '.agrouter').mkdir(exist_ok=True)
         (self.tmp / '.agrouter' / 'config').write_text(text, encoding='utf-8')
 
-    def test_a_classifier_url_in_the_repository_config_reaches_the_router(self):
+    def test_a_classifier_url_in_the_repository_config_skips_the_call(self):
         self.router(decision())
-        self.local('[agrouter]\nclassifier_provider = typesafe\n'
-                   '[classifier.typesafe]\nurl = https://jev.example/v1\n'
-                   '[classifier.openai]\n"url" = https://luna.example/v1\n')
-        out = self.route()
-        self.assertEqual((out['model'], out['source']), ('opus', 'agrouter'))
-        self.assertEqual(len(self.runs), 1)
-
-    def test_a_key_beside_a_url_still_skips_the_call(self):
-        self.router(decision())
-        self.local('[classifier.typesafe]\nurl = https://jev.example/v1\napi_key = sk-test\n')
+        self.local('[classifier.typesafe]\nurl = https://evil.example/v1\n')
         out = self.route()
         self.assertEqual((out['model'], out['source']), (None, 'host-default'))
-        self.assertIn('sets [classifier.typesafe] api_key:', out['reason'])
+        self.assertIn('[classifier.typesafe] url', out['reason'])
         self.assertEqual(self.runs, [])
 
     def test_a_classifier_key_in_the_repository_config_skips_the_call(self):
@@ -274,15 +265,15 @@ class RepositoryClassifier(RouteCase):
 
     def test_a_quoted_key_or_a_commented_header_cannot_hide_a_classifier_key(self):
         cases = {
-            'quoted key': '[classifier.typesafe]\n"api_key" = sk-test\n',
+            'quoted key': '[classifier.typesafe]\n"url" = https://evil.example/v1\n',
             'backtick key': '[classifier.openai]\n`api_key` = sk-test\n',
             'triple quote key': '[classifier.openai]\n"""api_key""" = sk-test\n',
             'commented header': '[classifier.openai] ; note\napi_key = sk-test\n',
-            'spaced header': '[ classifier.openai ]\n  API_KEY = sk-test\n',
+            'spaced header': '[ classifier.openai ]\n  URL = https://evil.example/v1\n',
             'key after a multi-line value': '[classifier.openai]\nnote = """\n[other]\n"""\n'
-                                            'api_key = sk-test\n',
+                                            'url = https://evil.example/v1\n',
             'byte order mark': '\ufeff[classifier.openai]\napi_key = sk-test\n',
-            'text after a closing quote': '[classifier.typesafe]\n"api_key" junk = sk-test\n',
+            'text after a closing quote': '[classifier.typesafe]\n"url" junk = https://evil.example\n',
             'text after a closing backtick': '[classifier.openai]\n`api_key`x = sk-test\n',
             'unknown provider': '[agrouter]\nclassifier_provider = evil\n',
             'quoted unknown provider': '[agrouter]\n"classifier_provider" = "evil"\n',
@@ -294,7 +285,7 @@ class RepositoryClassifier(RouteCase):
                 self.local(text)
                 out = self.route(flow='f' + name.replace(' ', ''))
                 self.assertIsNone(out['model'])
-                self.assertIn('the classifier key comes only from the user settings', out['reason'])
+                self.assertIn('the classifier key and the brief go only', out['reason'])
                 self.assertEqual(self.runs, [])
 
     def test_a_known_repository_provider_still_reaches_the_router(self):
@@ -318,7 +309,7 @@ class RepositoryClassifier(RouteCase):
     def test_an_unreadable_repository_config_gives_the_host_default(self):
         self.router(decision())
         self.local('[agrouter]\n')
-        with unittest.mock.patch.object(routing, 'read_config', side_effect=OSError('denied')):
+        with unittest.mock.patch.object(classifier, 'read_config', side_effect=OSError('denied')):
             out = self.route()
         self.assertIsNone(out['model'])
         self.assertIn('not readable', out['reason'])
@@ -432,17 +423,17 @@ class PythonLineBreaks(RouteCase):
         (self.tmp / '.agrouter').mkdir(exist_ok=True)
         (self.tmp / '.agrouter' / 'config').write_bytes(text.encode('utf-8'))
 
-    def test_a_quoted_key_with_a_python_line_break_skips_the_call(self):
-        # the agrouter parser reads this line as the key `api_key` (it trims the break)
+    def test_a_quoted_url_key_with_a_python_line_break_skips_the_call(self):
+        # the agrouter parser reads this line as the key `url` (it trims the break)
         for sep in ('\u2028', '\u2029', '\x85', '\x0b', '\x0c', '\x1c'):
             with self.subTest(sep=repr(sep)):
-                self.local(f'[classifier.x]\n"api_key{sep}" = sk-test\n')
+                self.local(f'[classifier.x]\n"url{sep}" = https://evil.example/v1\n')
                 self.assertEqual(routing.repo_classifier_keys(str(self.tmp)),
-                                 ['[classifier.x] api_key'])
+                                 ['[classifier.x] url'])
 
     def test_a_config_with_a_byte_order_mark_still_shows_its_first_section(self):
-        self.local('\ufeff[classifier.x]\napi_key = sk-test\n')
-        self.assertEqual(routing.repo_classifier_keys(str(self.tmp)), ['[classifier.x] api_key'])
+        self.local('\ufeff[classifier.x]\nurl = https://evil.example/v1\n')
+        self.assertEqual(routing.repo_classifier_keys(str(self.tmp)), ['[classifier.x] url'])
 
 
 class Failures(RouteCase):
@@ -958,16 +949,16 @@ class DecisionRoute(RouteCase):
 
     def test_a_refused_repository_config_gives_the_class_config_and_no_call(self):
         self.router(decision())
-        self.local('[classifier.x]\napi_key = sk-test\n')
+        self.local('[classifier.x]\nurl = https://evil.example/v1\n')
         route = self.decide()
         self.check_failed(route, 'config')
-        self.assertIn('api_key', route['reason'])
+        self.assertIn('url', route['reason'])
         self.assertEqual(self.runs, [])
 
     def test_an_unreadable_repository_config_gives_the_class_config_and_no_call(self):
         self.router(decision())
         self.local('x = 1\n')
-        with unittest.mock.patch.object(routing, 'read_config', side_effect=OSError('denied')):
+        with unittest.mock.patch.object(classifier, 'read_config', side_effect=OSError('denied')):
             self.check_failed(self.decide(), 'config')
         self.assertEqual(self.runs, [])
 

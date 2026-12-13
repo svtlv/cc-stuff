@@ -50,7 +50,7 @@ The linked records contain the requirements, status, and owner decisions. This o
     `publish` records `published_status` as `stopped`, but `check_run` needs `done`. This is not the later-commit requirement above.
 22. [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
     The new command needs the separate agrouter usage-reply fix. Then add the caller step in autopilot.
-23. [Let agrouter refuse an `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
+23. [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
     The agrouter guard is separate from the existing driver check. Keep the current priority; the record does not prove exploitation.
 24. [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
 25. [Do not read `CLAUDE_CONFIG_DIR=~/.claude` as the default Claude folder](20261207-autopilot-claude-config-dir-default.md) (P3).

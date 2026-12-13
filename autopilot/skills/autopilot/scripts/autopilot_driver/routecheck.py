@@ -2,7 +2,7 @@
 
 agrouter runs in a new empty folder with a config that leaves one model, so only its effort stage
 can ask. It sends that question again after HTTP 429, 503 or 529, until its short timeout. A
-repository config that sets a key or an unknown provider stops the check before a start. A
+repository config that can send the key to another place stops the check before a start. A
 result holds a fixed text, a reason code, key names and an HTTP status, never the output of
 agrouter.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 from . import classifier, common, routing, templates, toolcheck
 from .capabilities import router_settings
 from .common import ROUTER
-from .ini import is_false, merged, router_config_paths, unquote
+from .ini import is_false, router_config_paths
 
 PROMPT = 'rename one local variable'
 ROUTE_TIMEOUT = '10s'    # [agrouter] timeout: it ends the repeats after an overload answer
@@ -24,7 +24,6 @@ PROCESS_TIMEOUT_S = 20
 HTTP_STATUS = re.compile(r'(?m)^agrouter debug: .*?classifier: HTTP (\d{3})\b')
 CONFIG_ERROR = re.compile(r'(?m)^agrouter: config: ')
 REASON_CODE = re.compile(r'[a-z_]{1,64}')
-UNSAFE_URL = re.compile(r'["\'`\\\s]')
 
 
 def repository_problem(repo):
@@ -42,8 +41,8 @@ def repository_problem(repo):
     # the names of the keys only: a section name is text of the repository
     keys = ', '.join(dict.fromkeys(entry.rsplit(' ', 1)[-1] for entry in found))
     return None, (f'no router decision: .agrouter/config of this repository sets {keys}, so '
-                  'autopilot does not start agrouter. The key belongs in the user settings, and '
-                  'the provider must be typesafe or openai'), f'{fix}: remove these keys'
+                  'autopilot does not start agrouter. Runs send the classifier key to the place '
+                  'that the repository chose'), f'{fix}: remove these keys when you do not trust it'
 
 
 def one_question_model(settings, clis):
@@ -61,24 +60,9 @@ def one_question_model(settings, clis):
     return None
 
 
-def repository_url(repo, provider):
-    """The classifier url that the repository config sets for the provider, or None.
-
-    A value with a quote, a backslash or a break (a value of more than one line) raises
-    ValueError: it could change the other lines of the check config."""
-    values = merged(router_config_paths(repo)[1:]).get(classifier.section_of(provider), {})
-    url = unquote(values.get('url', '')).strip()
-    if UNSAFE_URL.search(url):
-        raise ValueError('the url of the classifier is not a plain value')
-    return url or None
-
-
-def check_config(provider, off, url=None):
-    """The .agrouter/config of the check folder. url: the one of the repository, so the check
-    asks the endpoint that the runs ask."""
+def check_config(provider, off):
+    """The .agrouter/config of the check folder."""
     lines = ['[agrouter]', f'classifier_provider = {provider}', f'timeout = {ROUTE_TIMEOUT}']
-    if url:
-        lines += ['', f'[{classifier.section_of(provider)}]', f'url = {url}']
     for section in off:
         lines += ['', f'[{section}]', 'enabled = false']
     return '\n'.join(lines) + '\n'
@@ -182,11 +166,10 @@ def check(repo, env, host, clis):
             return None, ('no router decision: no enabled model of agrouter has two or more '
                           'efforts, so it cannot ask one question'), None
         cli, off = model
-        url = repository_url(repo, state['provider'])
         folder = tempfile.mkdtemp(prefix='ap-route-')
         try:
             common.atomic_write(Path(folder, '.agrouter', 'config'),
-                                check_config(state['provider'], off, url))
+                                check_config(state['provider'], off))
             found = verdict(*run_router(
                 [program, '--cli', cli, '--verbose', '-p', PROMPT],
                 {**child, 'AGROUTER_DEBUG': '1'}, folder))

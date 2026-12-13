@@ -293,6 +293,36 @@ def key_items(repo, routed, env=None):
                  f'{classifier.KEY_ENV}; with "No router" in autopilot-setup, no key is needed')]
 
 
+def router_place_items(repo, routed):
+    """The classifier settings in the repository router config that belong in the config of the
+    user: an address (`url`), a key (`api_key`) and an unknown provider.
+
+    A run sends the key of the user to the address of the repository, and a decision model is
+    not routed at all. A text names no section and no value of the repository file.
+    """
+    if not repo or not routed:
+        return []
+    found = classifier.repo_classifier_keys(repo)
+    own, user = '.agrouter/config', router_config_paths(repo)[0]
+    keys = {entry.rsplit(' ', 1)[-1] for entry in found}
+    sections = [name for name in map(classifier.section_of, classifier.PROVIDERS)
+                if f'[{name}] url' in found]
+    unset = ' and '.join(f'`config-unset {own} url --section {name}`' for name in sections)
+    fixes = {
+        'url': (f'sets the classifier address `url`, which belongs in {user}',
+                f"comment the line out{f' with {unset}' if unset else ''}: agrouter knows the "
+                'addresses of typesafe and openai. Set another address in the same section of '
+                f'{user}'),
+        'api_key': (f'sets a classifier `api_key`, which belongs in {user}',
+                    f'delete the line and set the key in the same section of {user}. Make a new '
+                    'key when the file was committed'),
+        'classifier_provider': ('names an unknown `classifier_provider`',
+                                'set it to typesafe or openai'),
+    }
+    return [item(f'router_place:{key}', f'{own} of this repository {text}', f'{fix}; {SETUP}')
+            for key, (text, fix) in fixes.items() if key in keys]
+
+
 def config_items(repo, cfg):
     """A partial config is advice, not an item: runs work with it."""
     if not repo:
@@ -372,7 +402,8 @@ def required_items(repo, executor=None, cli_args=()):
     cfg['executor'] = executor = executor or cfg.get('executor') or 'claude'
     routed = router_needed(repo, cfg)
     return (tool_items(routed) + agent_items(repo, cfg, executor, cli_args)
-            + key_items(repo, routed) + config_items(repo, cfg)
+            + key_items(repo, routed) + router_place_items(repo, routed)
+            + config_items(repo, cfg)
             + notification_items(repo, cli_args) + change_items(repo, routed, cli_args)[0])
 
 

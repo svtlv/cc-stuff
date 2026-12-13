@@ -1084,6 +1084,7 @@ class FinalCheckText(SkillText):
         for name, where in (('ralphex', 'Stage 3'), ('agent:*', 'Stage 3'),
                             ('repo_tool:*', 'Stage 3'), ('repo_config:<path>', 'Stage 4'),
                             ('classifier_key', 'Stage 5'), ('router_decision', 'Stage 5'),
+                            ('router_place:*', '"The Place of Each Setting"'),
                             ('notify:*', '"A Setting That Stops Runs"'),
                             ('git_login', '`fix` of the item')):
             with self.subTest(item=name):

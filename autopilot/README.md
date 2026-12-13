@@ -59,10 +59,12 @@ these sessions: you do not start them.
 
 | Change | What it does | Details |
 |---|---|---|
-| Classifier `url` of the repository | Autopilot uses the `url` of a `[classifier.<provider>]` section in the repository `.agrouter/config`, as the runs do. Before, each decision model of such a repository started with the host default and a `⚠` line (`config`). `AP setup-check --routing` asks the same address. An `api_key` or an unknown `classifier_provider` in that file still stops the call. | [How It Works](#how-it-works) |
+| Setup finds a misplaced classifier setting | A classifier `url`, an `api_key` or an unknown `classifier_provider` in the repository `.agrouter/config` is now a required item (`router_place:<key>`) of `AP setup-check`, `AP doctor` and the gate for new work. The item names the correct file and the fix. Before, setup showed "ready", and each decision model started with the host default and a `⚠` line (`config`). | [The Gate for New Work](#the-gate-for-new-work) |
 
-**Note:** agrouter sends your classifier key to this address. Use a
-repository only when you trust its `.agrouter/config`.
+**Note:** the repository names only the provider. The address and the key
+come from your own `~/.config/agrouter/config`. A repository with a `url`
+in its file must comment that line out before its next new flow. An active
+flow continues.
 
 ## What Is New in 2.2.0
 
@@ -788,7 +790,7 @@ existing flow, resume, runner restart, conductor, recovery ─► no gate
 
 | Item | Effect on new work |
 |---|---|
-| `ralphex.windows`, Git, Python, a usable agent with a login; `agrouter` and the classifier key (not with "No router"); the repository configs; the repository tools; a Git login with no prompt (with a remote); a removed or not valid setting; a notification setting that stops ralphex | Waits, with no time limit |
+| `ralphex.windows`, Git, Python, a usable agent with a login; `agrouter` and the classifier key (not with "No router"); a classifier `url`, `api_key` or unknown provider in the repository `.agrouter/config` (it belongs in your own config); the repository configs; the repository tools; a Git login with no prompt (with a remote); a removed or not valid setting; a notification setting that stops ralphex | Waits, with no time limit |
 | A newer version, a push right, `gh` or `glab`, the second review model, notifications that are off, a new setting | Offered; you can skip it |
 | `epic_runner`: a `ralphex.windows` older than v1.7.0-windows.7, which cannot write an epic | Refuses only an epic (`flow kind <flow> complex`, `flow start --kind complex`), with the upgrade fix, and waits with no time limit. A SIMPLE flow and `AP plan` never wait for it. `setup-check` lists it with `needed_for: "epic"`, and `doctor --json` lists it in `setup_gate.epic` |
 

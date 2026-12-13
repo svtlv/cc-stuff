@@ -263,21 +263,11 @@ class Failed(RouteCase):
 
     def test_a_refused_repository_config_makes_no_call(self):
         (self.repo / '.agrouter').mkdir()
-        (self.repo / '.agrouter' / 'config').write_text('api_key = sk-repo\n',
+        (self.repo / '.agrouter' / 'config').write_text('url = http://elsewhere\n',
                                                          encoding='utf-8')
         rec = self.begin()
         self.assertEqual(self.runs, [])
         self.assert_default(rec, 'config')
-
-    def test_a_classifier_url_of_the_repository_is_routed_with_no_line(self):
-        (self.repo / '.agrouter').mkdir()
-        (self.repo / '.agrouter' / 'config').write_text(
-            '[classifier.typesafe]\nurl = https://jev.example/v1\n', encoding='utf-8')
-        rec = self.begin()
-        self.assertEqual(len(self.runs), 1)
-        [begun] = self.record(rec)['starts']
-        self.assertEqual((begun['source'], begun['fail']), ('agrouter', None))
-        self.deliver.assert_not_called()
 
     def test_a_secret_in_the_brief_makes_no_call_and_no_brief_file(self):
         self.edit_task(decisions.SECRET_TEXT)  # the flow task goes into the brief, not the job

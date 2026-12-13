@@ -114,6 +114,40 @@ The other way is `AGROUTER_CLASSIFIER_API_KEY` in the shell profile or the
 secret manager of the user. Nothing is stored then. The user restarts the
 terminal and the chat before the check.
 
+## The Place of Each Setting
+
+The repository names the provider. The address and the key come from the
+user, so a cloned repository cannot send the key to another place:
+
+```
+repository .agrouter/config          global config of the user
+classifier_provider = openai    ──►  [classifier.openai]    api_key, url
+classifier_provider = typesafe  ──►  [classifier.typesafe]  api_key, url
+```
+**Note:** one global file holds a section for each provider. Each repository
+selects one of them. A section with no `url` uses the address that agrouter
+knows.
+
+| Setting | User: global config | Repository: `.agrouter/config` |
+|---|---|---|
+| `classifier_provider` | the default for repositories with no own value | `typesafe` or `openai` |
+| `api_key` | yes, one for each provider | never |
+| `url` | only for another address than the one of the provider, for example a proxy | never |
+| `long_context`, `request_tokens`, `bytes_per_token`, `timeout` | yes | yes |
+
+Setup lists a wrong place as a required item `router_place:<key>`. Show the
+item, say what moves where, and ask before each change:
+
+| Item | Fix |
+|---|---|
+| `router_place:url` | `AP config-unset .agrouter/config url --section classifier.<provider>` for each section that sets it. For the normal address of the provider, nothing more is necessary. For another address, show it and ask if the user trusts it and wants it for every repository. Only after a yes, run `AP config-set <global config> url --section classifier.<provider> --value <url>` before the first command |
+| `router_place:api_key` | The user deletes the line (a commented line still holds the key) and types the key into the global config ("Ask for the Key"). When Git has the file, recommend a new key |
+| `router_place:classifier_provider` | `AP config-set .agrouter/config classifier_provider --section agrouter --value typesafe` (or `openai`) |
+
+Then run the check again, and offer to commit `.agrouter/config`. Two
+providers need a key in both global sections. They do not work with
+`AGROUTER_CLASSIFIER_API_KEY`: it replaces the key of each provider.
+
 ## A Key in the Environment
 
 When `env_key_set` is true, say that `AGROUTER_CLASSIFIER_API_KEY` overrides
