@@ -2,9 +2,12 @@
 and the restore of the records that the state folder lost.
 
 The mirror has the layout of the state folder: flows/<flow>/ and sessions/<id>/, with the files
-of MIRRORED only (no lease, no lock). Importing this module puts its functions into the hooks of
-common (on_written, on_appended, on_removed, on_missing, on_sessions). A mirror problem never
-fails the state write or read that led to it.
+of MIRRORED and NUMBERED only (no lease, no lock), and the subfolders of the NESTED folders (the
+decisions/<id>/ folders of the decision models, with one more level: decisions/<id>/out/; the
+changes/<id>/ folders with the plans before a change request).
+Importing this module puts its functions into the hooks of common (on_written, on_appended,
+on_removed, on_missing, on_sessions). A mirror problem never fails the state write or read that
+led to it.
 
 A log line is appended to the mirror log, never copied over it, so a log that starts again after
 a loss does not replace the long mirror log. A restore adds only the missing files, and a log
@@ -14,6 +17,7 @@ AUTOPILOT_MIRROR_FENCE (test only) limits the mirror to the Git folders below th
 """
 import contextlib
 import os
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -26,10 +30,18 @@ FENCE = 'AUTOPILOT_MIRROR_FENCE'
 # whose files are all mirrored
 MIRRORED = {
     'flows': ('flow.json', ('flow.json', 'decisions.jsonl', 'backlog.json', 'seen.json',
-                            'accepted-design.md', 'wake.json'), ('questions', 'ops', 'backlog')),
+                            'accepted-design.md', 'wake.json', 'conductor.json',
+                            'changes.jsonl', 'epic-explain.md', 'pr-body.md'),
+              ('questions', 'ops', 'backlog')),
     'sessions': ('session.json', ('session.json', 'state.json', 'decisions.jsonl', 'guard.json',
                                   'switch.json', 'chat-account.json'), ('ops',)),
 }
+# kind: the folders whose subfolders hold plain files, each one mirrored (decisions/<id>/job.md,
+# changes/<id>/<story>.md), and plain folders of plain files one level deeper
+# (decisions/<id>/out/result.json)
+NESTED = {'flows': ('decisions', 'changes')}
+# kind: the mirrored files with a number in the name: the plan explanation of each round
+NUMBERED = {'flows': re.compile(r'plan-explain-[0-9]+\.md')}
 
 _mirrors = {}  # state folder of a flow or session: its mirror folder
 _checkouts = {}  # current folder: the common Git folder of its repository
@@ -45,15 +57,24 @@ def _plain(name):
     return not name.startswith('.') and not name.endswith(('.lock', '.takeover'))
 
 
+def _numbered(kind, name):
+    return kind in NUMBERED and bool(NUMBERED[kind].fullmatch(name))
+
+
 def _locate(path):
     """(kind, the flow or session folder, the path inside it) of a mirrored state file, or None."""
     path = Path(os.path.abspath(path))
     for kind, (_, files, folders) in MIRRORED.items():
-        for depth in (1, 2):
+        for depth in (1, 2, 3, 4):
             if len(path.parts) < depth + 3 or path.parts[-depth - 2] != kind:
                 continue
             rel = path.parts[-depth:]
-            wanted = rel[0] in files if depth == 1 else rel[0] in folders and _plain(rel[1])
+            if depth == 1:
+                wanted = rel[0] in files or _numbered(kind, rel[0])
+            elif depth == 2:
+                wanted = rel[0] in folders and _plain(rel[1])
+            else:
+                wanted = rel[0] in NESTED.get(kind, ()) and all(_plain(name) for name in rel[1:])
             folder = path.parents[depth - 1]
             if wanted and folder.parent.parent == _root():
                 return kind, folder, '/'.join(rel)
@@ -125,10 +146,20 @@ def _records(kind, folder):
     has no identity file, so it runs again."""
     identity, files, folders = MIRRORED[kind]
     out = [name for name in files if name != identity and (folder / name).is_file()]
+    out += sorted(p.name for p in folder.iterdir() if _numbered(kind, p.name) and p.is_file())
     for sub in folders:
         if (folder / sub).is_dir():
             out += [f'{sub}/{p.name}' for p in sorted((folder / sub).iterdir())
                     if _plain(p.name) and p.is_file()]
+    for sub in NESTED.get(kind, ()):
+        inner = [d for d in sorted((folder / sub).iterdir()) if _plain(d.name) and d.is_dir()] \
+            if (folder / sub).is_dir() else []
+        for d in inner:
+            out += [f'{sub}/{d.name}/{p.name}' for p in sorted(d.iterdir())
+                    if _plain(p.name) and p.is_file()]
+            out += [f'{sub}/{d.name}/{e.name}/{p.name}' for e in sorted(d.iterdir())
+                    if _plain(e.name) and e.is_dir()
+                    for p in sorted(e.iterdir()) if _plain(p.name) and p.is_file()]
     return out + ([identity] if (folder / identity).is_file() else [])
 
 

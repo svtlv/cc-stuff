@@ -8,8 +8,9 @@ The record is `handoff` on the claim of the worker in flow.json:
 A wait that is over already gets no record, and the worker goes on.
 
 While a claim has one, its worker is not lapsed (`flows.lapsed_workers`) and no line asks for a
-worker of its sessions. A new claim of the part ends it. `due` says when the chat needs a worker
-again. It only reads:
+worker of its sessions. A new claim of the part ends it. `due` says when the chat needs a
+worker again. The claim `driver` of the conductor (`conductrec.LABEL`) has no handoff: the
+watchdog starts a lost conductor again, so no chat worker takes its place. It only reads:
 
     session    the newest session of its resume chain ended, is lost, did not start, printed
                no output (an event after `seen`) or asks a prompt that no queue question holds.
@@ -25,7 +26,7 @@ import contextlib
 import os
 from pathlib import Path
 
-from . import acctswitch, ciwait, common, guard, netwait, sessions
+from . import acctswitch, ciwait, common, conductrec, guard, netwait, sessions
 from .acctswitch import session_folder
 from .common import one_line, read_json
 from .flows import (
@@ -128,7 +129,7 @@ def needed(flow, info, metas):
         return out
     for label, claim in held_claims(info).items():
         step = step_id(claim.get('step'))
-        if step_ended(steps.get(step) or {}):
+        if label == conductrec.LABEL or step_ended(steps.get(step) or {}):
             continue
         why = due(flow, claim['handoff'], metas)
         if why:
@@ -194,6 +195,9 @@ def record(flow, worker, text, session=None, question=None, ci=None):
         raise FlowError(f"flow {flow} is {info['state']}: release the claim, there is nothing to "
                         'wait for')
     worker = (worker or '').strip()
+    if worker == conductrec.LABEL:
+        raise FlowError(f'the claim {worker} belongs to the conductor (AP flow conduct): it makes '
+                        'no handoff')
     claim = active_claim(info, flow, worker)
     text = one_line(text)[:NEXT_MAX]
     if not text:

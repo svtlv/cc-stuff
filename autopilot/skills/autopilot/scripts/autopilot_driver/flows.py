@@ -331,7 +331,8 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
 
     A failed or blocked step blocks every step that needs it; a retry (failed or blocked
     back to queued) frees them again. `planning` needs every dependency done and a free
-    slot (at most MAX_ACTIVE active steps). extra holds more step fields to record.
+    slot (at most MAX_ACTIVE active steps). extra holds more step fields to record. A value
+    that is callable gets the step and returns the value, so it reads the step inside the lock.
     """
     if state == 'done':
         raise FlowError('only design merge sets a step done: it merges the step branch into '
@@ -366,6 +367,7 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
         step['state'] = state
         for name, value in (('reason', reason), ('plan', plan), ('session', session), ('pr', pr),
                             *(extra or {}).items()):
+            value = value(step) if callable(value) else value
             if value is not None:
                 step[name] = value
         if state == 'blocked':  # set by hand: a retry of a dependency does not free it
@@ -383,7 +385,8 @@ def set_step(flow, sid, state, reason=None, plan=None, session=None, pr=None, ex
                         other['state'] = 'blocked'
                         blocked.append(dep)
         elif state == 'queued':
-            step.pop('manual_block', None)
+            for key in ('manual_block', 'conflicts', 'conflict_sha'):  # of the old work
+                step.pop(key, None)
             freed = free_dependents(steps, sid)
         return {'flow': flow, 'step': sid, 'state': state, 'from': old, 'blocked': blocked,
                 'unblocked': freed, 'ready': ready_steps(info)}
@@ -451,8 +454,8 @@ def status(flow):
             'sessions': flow_sessions(flow)}
 
 
-def step_description(flow, sid, repo=None):
-    """(one-line plan description, session extra) of a design step of the flow."""
+def step_text(flow, sid, repo=None):
+    """(text of the design file, design record, step id) of a design step of the flow."""
     info = require_flow(flow)
     sid = step_id(sid)
     found = info.get('design') or {}
@@ -463,7 +466,13 @@ def step_description(flow, sid, repo=None):
     path = next((p for p in candidates if p.is_file()), None)
     if path is None:
         raise FlowError(f"the design file is gone: {found['path']}")
-    brief = step_brief(path.read_text(encoding='utf-8', errors='replace'), sid, found['path'])
+    return path.read_text(encoding='utf-8', errors='replace'), found, sid
+
+
+def step_description(flow, sid, repo=None):
+    """(one-line plan description, session extra) of a design step of the flow."""
+    text, found, sid = step_text(flow, sid, repo)
+    brief = step_brief(text, sid, found['path'])
     if brief is None:
         raise FlowError(f"the design {found['path']} has no step {sid}")
     return brief, {'step': sid, 'design': found['path']}
@@ -559,7 +568,8 @@ def watcher_state(flow):
     ended less than the watch gap ago, so its chat starts the next one in a moment.
     """
     w = read_json(common.flow_dir(flow) / 'watcher.json', {}) or {}
-    watched = bool(w.get('pid')) and common.pid_alive(w.get('pid'))
+    # the process token: a pid that another process uses now is not the watch
+    watched = bool(w.get('pid')) and not common.owner_gone(w.get('pid'), w.get('proc'))
     return {'watched': watched,
             'between_watches': not watched and not w.get('pid') and bool(w.get('ended'))
             and now() - w['ended'] < common.WATCH_GAP_S,

@@ -7,6 +7,9 @@ no model call. It sends one wake line to the flow's chat (wake.deliver) at the r
 at the deadline. At the deadline it first runs the queue sweep, so the recommended answer is
 taken even when the chat is idle.
 
+A flow that no chat watches has nobody who runs `question shown` (Story 14). The conductor calls
+`unwatched` on each pass: it starts the timer of the head, so the flow goes on with no chat.
+
 This module imports `questions`, so `questions` cannot import it.
 """
 import os
@@ -17,7 +20,8 @@ import time
 from . import common, qshow, questions, timing
 from .common import now, read_json, write_json
 from .flows import DONE, FlowError, flow_questions, load_flow, run_flow_command, watcher_state
-from .wake import deliver, notify, own_agent, own_tab, wake_mode
+from .wake import deliver, notify, own_agent, own_tab, reach_chat, wake_mode
+from .watch import queue_lock
 
 POLL_S = float(os.environ.get('AUTOPILOT_NUDGE_POLL_S', 5))  # how often the nudge looks
 
@@ -69,6 +73,73 @@ def cmd_question_shown(args):
             out['nudge'] = launch(out['flow'], out['qid'])
         return out
     run_flow_command(show)
+
+
+def unwatched(flow):
+    """The timer of the head question of a flow that no chat watches; the conductor calls it on
+    each pass of an active flow.
+
+    A chat starts the timer of the head with `question shown`. With no live `flow next` and no
+    watch that ended less than the watch gap ago, nobody does. Then this call runs the sweep (a
+    shown head past its deadline takes its recommendation) and starts the timer of the head that
+    is not shown (`shown_by: driver`) and sends one driver notification of it, so the user knows.
+    A head with no recommendation gets the mark and the notification too, but no deadline: it
+    waits for the user. A chat that comes later shows the same head with the time that is left.
+    The notice is marked (`driver_notified`) only when a way went through: the desktop notification
+    or the wake line of the chat. When both fail, the next pass sends it again.
+    Returns the qid whose timer started now, else None. A busy queue lock: the next pass tries
+    again.
+    """
+    watcher = watcher_state(flow)
+    if watcher['watched'] or watcher['between_watches']:
+        return None
+    try:
+        with queue_lock(flow, wait=0):
+            listed = questions.sweep(flow)
+            head = questions.head_of(listed)
+            if head is None:
+                return None
+            if head.get('shown'):
+                # a mark of an earlier pass that stopped before its notice: send it now
+                if head.get('shown_by') != 'driver' or head.get('driver_notified'):
+                    return None
+            else:
+                head['shown_by'] = 'driver'
+                questions.show(head)
+            shown = questions.view(head, listed)
+    except common.LockTimeout:
+        return None
+    if wake_mode() != 'off':  # AUTOPILOT_WAKE=off: tests send no notification
+        # no tool (Windows) or a failure: the wake line is one more way. When it fails too,
+        # nothing is marked, so the next pass sends the notice again (the target may be back).
+        if notify(*qshow.notice(shown)) != 'sent' and not reach_flow_chat(flow, shown['qid']):
+            return shown['qid']
+    mark_notified(flow, shown['qid'])
+    return shown['qid']
+
+
+def reach_flow_chat(flow, qid):
+    """True when the wake line of question qid reached the chat of the flow (tab or agent).
+    It sends no notification: the caller tried one."""
+    info = load_flow(flow) or {}
+    if info.get('state') == DONE:
+        return True  # nobody waits for a notice of a flow that is done
+    how, _ = reach_chat(info, f'autopilot: question {qid} waits: run AP flow next --flow {flow}')
+    return bool(how)
+
+
+def mark_notified(flow, qid):
+    """Record that the driver notice of a head went out (`driver_notified`), so a conductor
+    that restarts after the timer mark but before the notice sends it, and no pass sends it twice.
+    A busy lock or a question that left: no mark, and the next pass sends the notice again."""
+    try:
+        with queue_lock(flow):
+            q = record_of(flow, qid)
+            if q is not None and q.get('shown_by') == 'driver' and q.get('state') == 'open':
+                q['driver_notified'] = now()
+                questions.save(q)
+    except common.LockTimeout:
+        pass
 
 
 def chat_knows(flow, q):

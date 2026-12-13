@@ -1,5 +1,6 @@
 """Process facts: the agent host of this process, the start token and the command line of a
 pid, the PowerShell command of Windows, a child that outlives a killed parent."""
+import contextlib
 import os
 import shutil
 import subprocess
@@ -174,20 +175,57 @@ def own_token():
     return _OWN_TOKEN
 
 
-def run_child(kwargs, timeout, started):
+# the shell waits for one line, then becomes the command: the same pid and the same start token. The
+# end of the pipe with no line (the parent is dead) ends it, and the command never runs
+GATE = ['/bin/sh', '-c', 'read -r go && exec "$@" </dev/null', 'sh']
+
+
+def found_by_child(kwargs):
+    """The path of the command as the child finds it, or None. A relative PATH entry or command
+    name counts from the folder of the child (`cwd`), not from the one of this process."""
+    command, cwd = kwargs['args'][0], kwargs.get('cwd')
+    path = (kwargs.get('env') or os.environ).get('PATH')
+    if cwd:
+        cwd = os.fspath(cwd)
+        if os.sep in command and not os.path.isabs(command):
+            command = os.path.join(cwd, command)
+        if path is not None:
+            path = os.pathsep.join(entry if os.path.isabs(entry) else os.path.join(cwd, entry)
+                                   for entry in path.split(os.pathsep))
+    return shutil.which(command, path=path)
+
+
+def gated(kwargs):
+    """The Popen arguments that start the command behind GATE, or None: on Windows, and for a
+    command that does not exist (Popen gives its error)."""
+    if ON_WINDOWS or found_by_child(kwargs) is None:
+        return None
+    return dict(kwargs, args=GATE + kwargs['args'], stdin=subprocess.PIPE)
+
+
+def run_child(kwargs, timeout, started, released=lambda: None):
     """subprocess.run of a child that must finish its work when its parent is killed: (exit
     code, stdout, stderr). Its output goes to temp files, not pipes, because the pipe of a dead
     parent ends the child with SIGPIPE at its next write. started(pid) runs right after the
-    start; when it raises, the child is stopped.
+    start; when it raises, the child is stopped. The command waits for the end of started (`gated`;
+    not on Windows), so a parent that dies before it stored the pid leaves no unknown child at
+    work. released() runs when the command may work.
     """
+    gate = gated(kwargs)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(**kwargs, stdout=out, stderr=err)
+        proc = subprocess.Popen(**(gate or kwargs), stdout=out, stderr=err)
         try:
             started(proc.pid)
+            if gate:
+                with contextlib.suppress(BrokenPipeError), proc.stdin as pipe:
+                    pipe.write(b'go\n')
+            released()
             proc.wait(timeout=timeout)
         except BaseException:
             proc.kill()
             proc.wait()
+            if proc.stdin:
+                proc.stdin.close()
             raise
 
         def text(fh):

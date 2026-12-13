@@ -5,6 +5,7 @@ import ast
 import contextlib
 import ctypes
 import io
+import itertools
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -336,6 +337,22 @@ class SafetyRules(unittest.TestCase):
         self.assertLess(text.index('Task 9'), text.index(layout.SAFETY_HEADING))
         self.assertLess(text.index(layout.SAFETY_HEADING), text.index('### Task 1'))
 
+    def test_a_plan_that_a_link_moved_out_of_the_root_gets_no_write(self):
+        root, elsewhere = Path(self.plan.parent) / 'wt', Path(self.plan.parent) / 'elsewhere'
+        (root / 'docs').mkdir(parents=True)
+        elsewhere.mkdir()
+        (elsewhere / 'plan.md').write_text(PLAN)
+        try:
+            (root / 'docs/plans').symlink_to(elsewhere)  # made after the check of the path
+        except (OSError, NotImplementedError):
+            self.skipTest('no symbolic links here')
+        with self.assertRaises(ValueError):
+            layout.ensure_safety_rules(root / 'docs/plans/plan.md', root)
+        self.assertEqual((elsewhere / 'plan.md').read_text(), PLAN)
+        inside = root / 'own.md'
+        inside.write_text(PLAN)
+        self.assertTrue(layout.ensure_safety_rules(inside, root))
+
     def test_a_plan_with_no_task_gets_it_at_the_end_and_a_missing_plan_nothing(self):
         self.assertFalse(layout.ensure_safety_rules(self.plan))
         self.assertFalse(self.plan.exists())
@@ -343,9 +360,9 @@ class SafetyRules(unittest.TestCase):
         self.assertTrue(layout.ensure_safety_rules(self.plan))
         self.assertTrue(self.plan.read_text().startswith(f'# Plan\n\n{layout.SAFETY_HEADING}\n'))
 
-    def test_the_briefs_and_the_context_line_carry_the_rule(self):
+    def test_the_orchestrator_and_the_context_line_carry_the_rule(self):
         refs = common.SCRIPT.parents[1] / 'references'
-        for name in ('orchestrator.md', 'worker.md'):
+        for name in ('orchestrator.md',):
             with self.subTest(name=name):
                 text = ' '.join((refs / name).read_text(encoding='utf-8').split())
                 self.assertIn('`mktemp -d` folder in a new variable', text)
@@ -1459,6 +1476,8 @@ class RunnerSurvives(unittest.TestCase):
             'SupervisorCore.break_external_review',  # restart path: skip the external review
             'SupervisorCore.kill_child',             # the stop itself (os.killpg)
             'SupervisorCore.safe_point'],            # the stop-after-task point
+        # the time limit of a decision model, and its stop, switch or loss; never a ralphex runner
+        'supervisor/decision.py': ['DecisionMixin.run_decide'],
         'supervisor/prompts.py': ['PromptMixin.process_inbox',  # the stop message
                                   'PromptMixin.take_switch'],   # the account switch message
         'supervisor/survive.py': [
@@ -1496,6 +1515,8 @@ class RunnerSurvives(unittest.TestCase):
                                            lambda *a, **k: self.stopped.append(('kill_tree',) + a)),
                 unittest.mock.patch.object(supervisor.Supervisor, 'kill_child',
                                            lambda sup: self.stopped.append(('kill_child',))),
+                # the fence turns the wake off; here it runs, with no real notice or command
+                unittest.mock.patch.dict(os.environ, {'AUTOPILOT_WAKE': 'type'}),
                 unittest.mock.patch.object(wake, 'notify'),
                 unittest.mock.patch.object(supervisor.attention, 'WAKE_AFTER_S', 0),
                 unittest.mock.patch.object(common, 'run_quiet', return_value=(0, ''))):
@@ -2444,10 +2465,14 @@ class ProbeBeat(ProbeBase):
         self.assertEqual(seen[0], os.getpid())
 
     def test_the_beat_keeps_beating_until_its_lifetime_ends(self):
-        probe.cmd_probe_beat(self.args())
+        # each read of the clock takes 0.01 s: a slow first write cannot use up the lifetime
+        clock = itertools.count(1000)
+        with unittest.mock.patch.object(common, 'now', lambda: next(clock) / 100):
+            probe.cmd_probe_beat(self.args())
         beat = common.read_json(self.folder / 'beat.json')
         state = common.read_json(self.folder / 'state.json')
         self.assertEqual(beat['pid'], os.getpid())
+        self.assertGreater(beat['time'], state['started'])
         self.assertEqual(state['status'], 'ended')
         self.assertGreaterEqual(state['ended'], state['started'] + 0.1)
 

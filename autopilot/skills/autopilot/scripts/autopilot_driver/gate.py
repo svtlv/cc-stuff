@@ -1,8 +1,11 @@
 """The setup gate: the items without which new work cannot start, and the setup case.
 
-It only reads files and looks up commands, so it is quick: it starts no login, version or
-template process. A caller that has run such checks gives their results (tool rows and login
-states) as arguments, and the config changes come from the record of the last detection.
+It only reads files and looks up commands, so it is quick: it starts no login or template
+process. Only `epic_items` reads a runner version, and only for an epic. It reads the version
+record: `tool_info` starts `--version` only when the record is missing. A caller that has run
+such checks gives their results
+(tool rows and login states) as arguments, and the config changes come from the record of the
+last detection.
 Each open item is {item, text, fix}. A text names a file, a key or a tool, never a value. The
 reason of a failed Codex sandbox check is its last error line.
 """
@@ -13,7 +16,7 @@ from pathlib import Path
 
 from . import classifier, common, configchanges, notify
 from .capabilities import (base_command, CLAUDE_LOGGED_OUT, CODEX_LOGGED_OUT, codex_routed,
-                           executor_of, executor_state)
+                           executor_of, executor_state, runner_has_design)
 from .common import CLI_NAMES, ROUTER
 from .findcli import find_cli
 from .ini import (cli_config_paths, ini_active, is_secret_key, read_config, redact,
@@ -381,3 +384,35 @@ def require_ready(repo, cli_args=()):
     if items:
         common.die('the setup is not complete, so nothing starts. Fix each item, then run the '
                    'command again:\n' + '\n'.join(f'- {line(entry)}' for entry in items))
+
+
+def epic_items():
+    """The items that only an epic needs: [] or the item `epic_runner`.
+
+    The runner is the one of this process (find_cli), as `doctor` reports it. A missing runner
+    (the general gate says that) and an unknown version never block. It is no part of
+    `required_items`, so a SIMPLE flow and the timed offer of optional items ignore it.
+    """
+    runner = find_cli()
+    if not runner or runner_has_design(runner) is not False:
+        return []
+    return [item('epic_runner', 'the plan runner is older than v1.7.0-windows.7 and cannot write '
+                                'an epic', f'upgrade it: {SETUP}')]
+
+
+def epic_refusal(command='flow kind'):
+    """The refusal text of an epic: one line for each open item, then the next step (run command
+    again); None when no item is open."""
+    items = epic_items()
+    if not items:
+        return None
+    return '\n'.join([f'- {line(entry)}' for entry in items]
+                     + [f'run {command} again after the upgrade'])
+
+
+def require_epic():
+    """End `flow start` when the item of an epic is open: the error lists each item with its fix
+    and says to run flow start again after the upgrade. `flow start` makes no flow before it."""
+    refusal = epic_refusal('flow start')
+    if refusal:
+        common.die(refusal)

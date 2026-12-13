@@ -80,15 +80,21 @@ def git_ssh(folder=None):
     return [command]
 
 
-def ssh_hostname(alias, user=None, port=None, folder=None):
-    """The real host of an SSH host alias (~/.ssh/config), for the destination that Git uses.
+def ssh_address(alias, user=None, port=None, folder=None):
+    """(host, port) that ssh connects to for an SSH host alias (~/.ssh/config), for the
+    destination that Git uses.
 
     A `Match user` rule can give another host, so the user and the port go to ssh too.
     """
     argv = git_ssh(folder) + ['-G'] + (['-p', port] if port else [])
     code, out = common.run_quiet(argv + ['--', f'{user}@{alias}' if user else alias], cwd=folder)
-    found = re.search(r'^hostname (\S+)$', out or '', re.M) if code == 0 else None
-    host = found.group(1) if found else alias
+    said = dict(re.findall(r'^(hostname|port) (\S+)$', out or '', re.M)) if code == 0 else {}
+    return said.get('hostname', alias), said.get('port') or port or '22'
+
+
+def ssh_hostname(alias, user=None, port=None, folder=None):
+    """The real host of an SSH host alias, as the web address of the host names it."""
+    host, _ = ssh_address(alias, user, port, folder)
     return {'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com'}.get(host, host)
 
 
@@ -130,6 +136,27 @@ def repo_url(url, folder=None):
         host = url_host(ssh_hostname(host, user, port, folder))
     path = path.strip('/').removesuffix('.git')
     return f'https://{host}/{path}' if '/' in path else None
+
+
+def connect_url(url, folder=None):
+    """A URL with the scheme, host and port that Git connects to, for a network check; None for a
+    remote with no network host. `repo_url` names the web address instead: always https, with no
+    SSH port."""
+    url = (url or '').strip()
+    host = url_hostname(url)
+    if not host or len(host) < 2 or host.startswith('-'):  # one letter: a Windows drive
+        return None
+    if '://' in url:
+        parts = urlsplit(url)
+        if parts.scheme in ('http', 'https'):
+            return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+        if 'ssh' not in parts.scheme:
+            return None
+        user, host, port, _ = ssh_url_parts(url)
+    else:
+        user, host, port, _ = scp_parts(url)
+    host, port = ssh_address(host, user, port, folder)
+    return f'ssh://{url_host(host)}:{port}'
 
 
 def repo_args(url, folder=None):
@@ -183,8 +210,10 @@ def git_config_env(key, value):
             f'GIT_CONFIG_VALUE_{n}': value}
 
 
-def remote_sha(folder, remote, branch):
-    """The commit of branch where a push to remote goes: '' without such a branch, None on error."""
+def push_target(folder, remote):
+    """(target, env) that name the place where a push to remote goes, for `ls-remote` and `fetch`.
+    The target is the remote itself, or a placeholder that the environment expands to a push URL
+    that differs from the fetch URL."""
     push = remote_url(folder, remote)
     env, target = None, remote
     if push and push != remote_url(folder, remote, push=False):
@@ -194,6 +223,20 @@ def remote_sha(folder, remote, branch):
         # password, and `-c` shows it in the process list and splits at the first `=`.
         target = f'autopilot-push-{secrets.token_hex(8)}:'
         env = git_config_env(f'url.{push}.insteadOf', target)
+    return target, env
+
+
+def fetch_pushed(folder, remote, branch, timeout=300):
+    """`git fetch` of branch from the place where a push to remote goes: (code, output). A commit
+    that `remote_sha` found there is not always at the fetch URL of the remote (`pushurl`)."""
+    target, env = push_target(folder, remote)
+    return common.run_quiet(['git', 'fetch', target, f'refs/heads/{branch}'], cwd=str(folder),
+                            timeout=timeout, env=env)
+
+
+def remote_sha(folder, remote, branch):
+    """The commit of branch where a push to remote goes: '' without such a branch, None on error."""
+    target, env = push_target(folder, remote)
     ref = f'refs/heads/{branch}'
     code, out = common.run_quiet(['git', 'ls-remote', '--heads', target, ref],
                                  cwd=folder, timeout=60, env=env, stderr=False)

@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
-from autopilot_driver import (capabilities, common, control, flows, runcmd,  # noqa: E402
-                              sessions, supervisor)
+from autopilot_driver import (capabilities, common, control, flows, plancmd,  # noqa: E402
+                              runcmd, sessions, supervisor)
 from test_autopilot_gate import DoctorCase  # noqa: E402
 from test_autopilot_setupcheck import CheckCase, FakeTools, LOGGED_OUT  # noqa: E402
 
@@ -334,9 +334,9 @@ class Launch(Fakes):
         """{command: (error or None, session.json, the sandbox notes)}."""
         base = {'flow': flow, 'cli_args': [], 'max_restarts': 1}
         commands = {
-            'plan': (sessions.cmd_plan,
+            'plan': (plancmd.cmd_plan,
                      {'desc': 'add caching', 'step': None, 'no_context': True, **base}),
-            'plan-review': (sessions.cmd_plan_review, {'plan': 'p.md', **base}),
+            'plan-review': (plancmd.cmd_plan_review, {'plan': 'p.md', **base}),
             'run': (runcmd.cmd_run, {'plan': 'p.md', 'branch': None, 'worktree_path': None,
                                      'step': None, 'force': False, 'new_worktree': False,
                                      **base})}

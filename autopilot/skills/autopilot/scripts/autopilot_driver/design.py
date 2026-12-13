@@ -453,6 +453,21 @@ def step_questions(text, sid):
     return out
 
 
+def step_raw(text, sid):
+    """The text of step sid as written, one source line each (not the one-line brief of
+    `step_brief`); None for an unknown id. A check that reads one line at a time (the secret-line
+    check) must read this text: the brief joins the lines, so a line that sets a key is then
+    in the middle of a line."""
+    steps, _ = parse_steps(text)
+    step = next((s for s in steps if s['id'] == str(sid).lower()), None)
+    if step is None:
+        return None
+    parts = [step['title'], step['scope'], step['done_when'] or '']
+    for question in step_questions(text, step['id']):
+        parts.extend(str(value) for pair in question.items() for value in pair)
+    return '\n'.join(parts)
+
+
 def step_brief(text, sid, design_path, limit=SCOPE_LIMIT):
     """The plan description of step sid of a design, in one line; None for an unknown id.
 

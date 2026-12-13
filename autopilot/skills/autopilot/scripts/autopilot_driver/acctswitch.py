@@ -12,8 +12,8 @@ from the holder and never from its own environment: an old process still has the
 
 Which sessions move (`scan`): a part of the account (`claude`, `codex`) moves when it follows the
 chat (`chataccount.following`), the session uses it (`capabilities.tools_used`) and it differs from
-the newest account of the chat. Only the newest session of each story and kind counts, and nothing
-of a flow that stops. A session that ended stays as it is.
+the newest account of the chat. Only the newest session of each story (or decision) and kind
+counts, and nothing of a flow that stops. A session that ended stays as it is.
 
 The outcome of each session, in `account_switch.sessions` as `{outcome, text, ...}`:
 
@@ -61,8 +61,7 @@ LEFT = (BLOCKED, *NO_RETRY)    # the switch is not settled
 STOP_WAIT_S = 45  # a supervisor stops its runner with three signals, 10 s for each
 GONE_S = 10       # how long a killed supervisor may still be there
 
-# the sessions of a switch: ready to move, not registered yet, failed on a long limit
-Found = collections.namedtuple('Found', 'ready starting long_limit')
+Found = collections.namedtuple('Found', 'ready starting long_limit')  # not registered: starting
 
 
 # --- the sessions
@@ -74,6 +73,7 @@ class Session:
         self.dir, self.name, self.meta, self.parts = folder, folder.name, meta, []
         self.st = common.read_json(folder / 'state.json', {}) or {}
         self.kind, self.step = meta.get('kind'), step_id(meta.get('step'))
+        self.work = (self.step, meta.get('decision'))  # each decision model is its own work
         self.created, self.status = meta.get('created') or 0, self.st.get('status')
 
     @property
@@ -133,10 +133,10 @@ def scan(holder, info):
     if stops(info):
         return found
     everyone = sessions_of(holder)
-    newest = {s.step: s for s in everyone}
-    of_kind = {(s.step, s.kind): s for s in everyone}
+    newest = {s.work: s for s in everyone}
+    of_kind = {(s.work, s.kind): s for s in everyone}
     for s in everyone:
-        if of_kind[s.step, s.kind] is not s or s.status in sessions.ENDED and not s.long_limit:
+        if of_kind[s.work, s.kind] is not s or s.status in sessions.ENDED and not s.long_limit:
             continue
         s.parts = moving(s.meta, info)
         if not s.parts:
@@ -146,7 +146,7 @@ def scan(holder, info):
                 found.starting.append(s)
         elif not (s.long_limit or sessions.session_lost(s.st)):
             found.ready.append(s)
-        elif newest[s.step] is s and not replaced(s, info):
+        elif newest[s.work] is s and not replaced(s, info):
             (found.long_limit if s.long_limit else found.ready).append(s)
     return found
 

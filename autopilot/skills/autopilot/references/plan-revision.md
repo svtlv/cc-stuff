@@ -9,10 +9,10 @@ change, show the diff, check, ask again.
 | Moment | How it is offered |
 |---|---|
 | End of `autopilot-plan` (plan only) | "Plan ready. Any changes?" (`plan_review`, 30 min; no reply = no changes) |
-| `autopilot` decide step | The **Revise the plan** option of implement-or-stop (`decide`, 60 min). With `decide = 0` there is no such step: the run starts at once |
+| `autopilot` decide step | The **Revise the plan** option of implement-or-stop (`decide`, 60 min). The conductor gives the text to a decision model ("A Change Request in a Flow"). With `decide = 0` there is no such step: the run starts at once |
 | `autopilot-run` before the start | "Change the plan first" option of the start question (`run_start`) |
 | Any time the user says so | Free text such as "drop task 3", "use Redis instead" |
-| During a run | Only after stopping it (below) |
+| During a run | In a flow: a change request (`AP change add`). With no flow: only after stopping it (below) |
 
 ## One Revision Round
 
@@ -84,13 +84,51 @@ AP log <session> --kind decision --text "Plan revision 2: added Redis cache task
 | Where the round started | Continue with |
 |---|---|
 | End of `autopilot-plan` | Ask for more changes; on "no" (or no reply), hand over |
-| `autopilot` decide | A short summary of what changed (not the full explanation again, unless the user asks or the plan changed a lot), then the decide question with a fresh timer |
+| `autopilot` decide | The conductor checks the plan again, writes a new explanation and asks the decide question again with a fresh timer. The chat relays it |
 | `autopilot-run` start | The new digest, then the start question with a fresh timer |
+
+## A Change Request in a Flow
+
+In a SIMPLE flow or an epic flow, the decision model revises the plan for a
+change request at the safe point. The chat only records the request
+(`AP change add`, "Mid-Run Requests" in `control.md`):
+
+```
+AP change add ─► recorded ─► safe point of the story ─► decision model (plan-change) ─► AP check-plan ─► commit ─► resume
+                                    │                              │
+                    the plan is ready, or the run        the rules of this file
+                    stopped after its task
+```
+**Note:** the conductor stops a run after its current task, starts one
+decision model for each change and resumes the run once. The `Revise the
+plan` answer of the decide step also goes to one decision model
+(`plan-change`), with no run to stop.
+
+The rules of this file stay the rules of the model ("Event `plan-change`" in
+`../../autopilot-design/references/decision-model.md`):
+
+- An `in progress` plan gets a direct edit, never a re-plan ("Choosing the
+  Way").
+- A direct edit keeps the runner's format: `### Task N:` headings, boxes only
+  inside tasks, a test step in each new task, and only the open tasks
+  renumbered.
+- Never uncheck a checked box and never delete finished work. A skipped task
+  gets its boxes checked and a note line: `Skipped: <why>, change request
+  <id>`.
+- A change that is not clear, or that goes against an earlier answer of the
+  user, gets one queue question with a recommendation, not a guess.
+
+The driver compares the new plan with its old copy. A change that loses
+finished work is refused, and the old plan comes back. Each change gets one
+update line: `recorded`, `applied` or `refused` ("Change Requests" in
+`orchestrator.md`).
 
 ## Changing a Plan During a Run
 
 The runner reads the plan file while it works, so never edit it under a
-running session. When the user asks for a change mid-run:
+running session. In a flow, use a change request (above). This manual path is
+the fallback: for a run with no flow, or when `change add` refuses. When the
+user asks for a change mid-run:
 
 1. Say what the change means for the run (which tasks are done, which
    are left) and ask: stop now and revise, or revise after the current task.

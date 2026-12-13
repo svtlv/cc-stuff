@@ -66,6 +66,12 @@ One exception: `AP resume` puts the safety rules into a plan of an earlier
 run that has none. The new session then logs `exact resume lost: the plan
 got the safety rules`.
 
+A change request of the user ("Change Requests" in `driver.md`) does both on
+purpose: before the resume of a stopped run, the conductor edits the plan and
+makes one commit of the plan path for each change. The run stopped after a
+task, so no step is interrupted and no session resume is lost. No fetch, pull,
+rebase or merge of the base happens.
+
 These changes lose the resume:
 
 | Change | Effect |
@@ -354,8 +360,7 @@ unchecked task whenever it is started again. `AP resume <session>` keeps the
 arguments, so a v1.7.0-windows.6 runner can also continue the interrupted
 session.
 In a flow, arm the wake-up for the reset in this case too ("Wake the Chat
-at the Reset" above). A worker never waits for a limit: it hands off its
-session (`worker.md`).
+at the Reset" above).
 
 ## Planning Sessions
 

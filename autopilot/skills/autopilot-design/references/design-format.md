@@ -1,133 +1,42 @@
 # Epic Format
 
-An epic follows the svtlv design format: a head status table, the overall
-design, then one story per future plan. `AP design check <file>` reads the
-required sections and the story fields. Its verdict must be `ready`
-before the design review.
+The design step of the runner (`ralphex --design`) writes the epic in the
+svtlv design format: a head status table, the overall design, then one story
+per future plan. `AP design check <file>` reads the required parts and the
+story fields. Its verdict must be `ready` before the design-review
+question. A decision model of the event `design-format` fixes a format
+problem ("Event `design-format`" in `decision-model.md`).
 
 ```
  # title ─► head table ─► story table markers ─► Goal, Non-goals ─► Today ─► Target architecture
-     ─► Components ─► Security ─► Implementation stories (graph, Note, ### Story ...)
+     ─► Implementation stories (graph, Note, ### Story ...)
      ─► Open questions, settled per story ─► Decision log
 ```
 **Note:** this is the order of the parts in the file. The driver checks
-every part except Components and Security, which the template still
-asks for.
+every part of the diagram. An epic can have more parts, for example
+Components or Security: the check does not read them.
 
-## The Template
+## The Required Parts
 
-Copy the block, then replace each `<...>` placeholder. Headings can have
-a number (`## 1. Goal`) or a `§`.
+`design check` finds each part by its heading. A heading can have any
+level, a number (`## 1. Goal`) or a `§`. A missing part is one problem of
+the check, with a fix hint.
 
-````markdown
-# <Epic title>
-
-| | |
-|---|---|
-| Status | Not started. |
-| Date | <YYYY-MM-DD> |
-| Scope | <the components or services that this epic changes> |
-| How it was made | <the task, the autopilot flow and who answered the design questions> |
-| Next step | Each story in [Implementation stories](#6-implementation-stories) becomes its own plan in `docs/plans/`. The plan of a story settles its open questions. This file is in `docs/designs/` because the runner treats every file in `docs/plans/` as a plan. |
-
-<!-- autopilot:steps -->
-<!-- /autopilot:steps -->
-
-## 1. Goal
-
-<What changes for the user or the system, and why now, in two to five sentences.>
-
-### Non-goals
-
-- <What this epic does not do, also when it is close to the goal.>
-
-## 2. Today
-
-<How the system works now, from the code and the context files: the components, the data and the limits that the goal changes.>
-
-## 3. Target architecture
-
-<The system after the epic: the components, who owns which data, and how they talk.>
-
-```
-<client> ──▶ <component A> ──▶ <component B> ──▶ <store>
-```
-**Note:** <what the diagram shows, in plain words.>
-
-## 4. Components
-
-| Component | Change | Owns |
+| Part | What `design check` reads | Problem when it is missing |
 |---|---|---|
-| <name> | <new, changed or removed: what it does after the epic> | <the data or the API it owns> |
+| status table | A `\| \| \|` table under the title, before the first `##` heading, with a `\| Status \| ... \|` row | `missing the status table` |
+| Goal | A heading `Goal` or `Goals` | `missing section: Goal` |
+| Non-goals | A heading `Non-goals` or `Non goals` | `missing section: Non-goals` |
+| Today | A heading `Today` or `Current state` | `missing section: Today` |
+| Target architecture | A heading `Target architecture` | `missing section: Target architecture` |
+| Implementation steps | A heading `Implementation stories` or `Implementation steps`, with the graph of the story dependencies in a code block and one `**Note:**` line under the graph | `missing section: Implementation steps`, `has no graph`, `has no **Note:**` |
+| Open questions | A heading `Open questions`. Its table assigns each row to a story (a `Story` or `Step` column) | `missing section: Open questions` |
+| Decision log | A heading `Decision log` | `missing section: Decision log` |
 
-## 5. Security
-
-<Who can call what, where credentials live, which data is sensitive, and how the epic keeps it safe. Write "No change" and the reason when nothing changes.>
-
-## 6. Implementation stories
-
-<How the stories ship: each one alone, and which story turns the new behaviour on.>
-
-```
-1 <story> ──┬──▶ 2 <story> ──┐
-            └──▶ 3 <story> ──┴──▶ 4 <story>
-```
-**Note:** stories 2 and 3 run in parallel after story 1. Story 4 needs both.
-
-### Story 1 — <title>
-**Depends on:** none
-
-- <scope: what changes, in which component>
-- <scope>
-- **Done when:** <a result that someone can check>
-
-### Story 2 — <title>
-**Depends on:** 1
-
-- <scope>
-- **Done when:** <a result that someone can check>
-
-### Story 3 — <title>
-**Depends on:** 1
-
-- <scope>
-- **Done when:** <a result that someone can check>
-
-### Story 4 — <title>
-**Depends on:** 2, 3
-
-- <scope>
-- **Done when:** <a result that someone can check>
-
-## 7. Open questions, settled per story
-
-The plan of each story settles the questions of its rows and records the answer. The defaults are proposals, not decisions.
-
-| # | Story | Question | Proposed default |
-|---|---|---|---|
-| 1 | 2 | <question> | <default> |
-
-## 8. Decision log
-
-| Decision | Alternatives considered | Why | Decided by |
-|---|---|---|---|
-| <decision> | <the other options> | <the reason> | <user, agent or auto> |
-````
-
-## Writing Each Part
-
-| Part | Write | Do not write |
-|---|---|---|
-| Title | A short name. It names the epic worktree folder. | "— design" or a date |
-| Status | "Not started." The people who own the epic change it later. | The story states: the story table has them |
-| Goal, Non-goals | The result and the reason; the limits of the epic | The solution |
-| Today | Facts from the code and the context files, with paths | Guesses |
-| Target architecture | A diagram with a Note; which component owns which data | Classes, methods, file-by-file changes |
-| Components | One row for each component that changes | Components that stay the same |
-| Security | Access, credentials, sensitive data, shared state | "Not applicable" without a reason |
-| Stories | Scope bullets, Depends on, Done when | Tasks: the story plans add them |
-| Open questions | One row for each question that a story plan settles, with the story ID | Questions that change the design: ask them before the draft |
-| Decision log | Each critical answer, the other options, the reason and who decided | Trivial choices |
+The story sections are in the part Implementation steps, one `### Story
+<id> — <title>` section per story ("Story Rules"). The title of the epic is
+its first `# ` heading. The file name gives the slug of the integration
+branch `epic/<slug>`.
 
 ## Story Rules
 

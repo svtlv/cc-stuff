@@ -28,10 +28,11 @@ class AnswerError(ValueError):
     """An answer that does not fit its prompt; the text says why, with the flags of the command."""
 
 
-def open_prompt(sdir, meant=None):
+def open_prompt(sdir, meant=None, pending_ok=False):
     """The open prompt of the session. meant (`--prompt`) is the id the caller writes for:
     another open prompt is refused. After a response time answered a prompt, the id is required,
-    so a late reply never answers the next prompt."""
+    so a late reply never answers the next prompt. pending_ok keeps a prompt whose answer is
+    still in the inbox (the extend of a held prompt: the queue says what it refuses)."""
     st = read_json(sdir / 'state.json', {}) or {}
     w = st.get('waiting')
     if not w or st.get('status') != 'waiting':
@@ -41,7 +42,7 @@ def open_prompt(sdir, meant=None):
     if meant is None and st.get('auto_closed') is not None:
         die(f"a response time answered prompt {st['auto_closed']}: nothing done. Add --prompt "
             f"with the id this is for (open now: {w.get('id')})")
-    if answer_pending(sdir, st):
+    if not pending_ok and answer_pending(sdir, st):
         die('this prompt is already answered; run wait for the next one')
     return w
 
@@ -121,11 +122,23 @@ def to_runner(w, a):
     return send + '\n', a['summary']
 
 
+def read_text_file(args):
+    """Put the content of --text-file into args.text: one JSON error and exit code 1 if it fails.
+
+    The commands call it before any lock or write, so a bad file sends nothing.
+    """
+    path = getattr(args, 'text_file', None)
+    if not path:
+        return
+    try:
+        args.text = Path(path).read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        die(f'cannot read --text-file {path}: {getattr(exc, "strerror", None) or exc}')
+
+
 def build_answer(w, args):
     """Turn answer flags into (stdin text, one-line summary) for prompt w."""
     kind, choice = w['kind'], None
-    if getattr(args, 'text_file', None):
-        args.text = Path(args.text_file).read_text(encoding='utf-8')
     if kind in ('question', 'choice'):
         choice = args.choice or None
     elif kind == 'yesno' and args.yes != args.no:
@@ -154,6 +167,7 @@ def post_answer(sdir, w, send, summary, by, reason=None, **extra):
 
 def cmd_answer(args):
     sdir = session_dir(args.session)
+    read_text_file(args)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
         send, summary = build_answer(w, args)
@@ -164,6 +178,7 @@ def cmd_answer(args):
 def cmd_recommend(args):
     """Register the answer to take when nobody replies before the deadline."""
     sdir = session_dir(args.session)
+    read_text_file(args)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
         send, summary = build_answer(w, args)
@@ -188,14 +203,28 @@ def cmd_skip_review(args):
           else 'when the external review starts'})
 
 
+def post_extend(sdir, w, seconds, by=None):
+    """Put more time for prompt w in the session inbox: seconds from now, or None (no
+    auto-answer). The supervisor sets the deadline and logs the note by `by` (default user).
+    Hold the answer lock and check the prompt first (`cmd_extend`, `conductprompt.hold`)."""
+    common.atomic_write(Path(sdir) / 'inbox' / f'{time.time_ns()}.json',
+                        json.dumps({'extend': seconds, 'prompt_id': w.get('id'),
+                                    **({'by': by} if by else {})}))
+
+
+def extend_pending(sdir, prompt_id):
+    """True while more time for the prompt sits unprocessed in the session inbox."""
+    return any(isinstance(msg, dict) and 'extend' in msg and msg.get('prompt_id') == prompt_id
+               for msg in (read_json(path, {}) for path in (Path(sdir) / 'inbox').glob('*.json')))
+
+
 def cmd_extend(args):
     """Give the user more time on the open prompt (or switch its auto-answer off)."""
     sdir = session_dir(args.session)
     seconds = None if args.never else parse_duration(args.by)
     with answer_lock(sdir):
         w = open_prompt(sdir, getattr(args, 'prompt', None))
-        common.atomic_write(sdir / 'inbox' / f'{time.time_ns()}.json',
-                            json.dumps({'extend': seconds, 'prompt_id': w.get('id')}))
+        post_extend(sdir, w, seconds)
     emit({'ok': True, 'auto_answer_in_s': seconds})
 
 

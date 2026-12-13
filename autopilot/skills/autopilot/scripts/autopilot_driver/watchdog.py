@@ -10,8 +10,9 @@ It is a plain process. It calls no model and spends no tokens: a check reads fil
     needs the user   a lost session that the watchdog must not touch: its folder or its branch
                      is gone, or the folder is on another branch
 
-`check` does it for all sessions, then the two wake passes of the flows: the wake-up of a chat
-after a usage limit (`wakeplan`), and of a flow that no chat watches (`idlewake`). A restart is the
+`check` does it for all sessions, then the start of each lost conductor of a flow (`conductwatch`),
+then the two wake passes of the flows: the wake-up of a chat after a usage limit (`wakeplan`), and
+of a flow that no chat watches (`idlewake`). A restart is the
 child `AP resume <session> --by watchdog`. It ends as one of these:
 
     restarted        another session goes on
@@ -33,7 +34,9 @@ import os
 import time
 import traceback
 
-from . import account, chataccount, common, guard, hostenv, idlewake, wakeplan, watchdogjob
+from . import (
+    account, chataccount, common, conductwatch, decidelaunch, guard, hostenv, idlewake, wakeplan,
+    watchdogjob)
 from .events import current_run
 from .flowdone import flow_finished
 from .flows import load_flow, QUIET_STATES, step_id, STOP_STATES
@@ -79,9 +82,9 @@ def decide(s, everyone, t):
     if s.guard is None:
         return Decision(SKIP, 'it has no guard record', False)
     status, resuming = s.st.get('status'), open_resume(s)
-    # a resume marks the old session before its last step: only its own mark counts as open
-    moved = bool(resuming) and status == 'stopped' \
-        and s.st.get('last_error') == f'resumed as {resuming}'
+    # a resume marks the old session before its last step; a kill before that leaves a start
+    mark = status == 'stopped' and s.st.get('last_error') == f'resumed as {resuming}'
+    moved = bool(resuming) and (mark or status in ENDED and half_started(resuming))
     if status in ENDED and not moved:
         return Decision(SKIP, f'it is {status}', False)
     if common.session_active(s.st):
@@ -95,13 +98,16 @@ def decide(s, everyone, t):
         return Decision(SKIP, 'no supervisor registered it', False)
     if s.guard.get('refused'):
         return Decision(SKIP, f"its restart was refused: {s.guard['refused']}", False)
+    if decidelaunch.is_decide(s.meta) and s.meta.get('restore_from'):
+        return Decision(SKIP, 'a decision model restarts once', False)
     reason = not_allowed(s, everyone, resuming)
     if reason:
         return Decision(SKIP, reason, False)
     problem = guard.folder_problem(s.meta, s.guard)
     if problem:
         return Decision(USER, problem, False)
-    if starts_runner(s) and t < limit_end(s):
+    # a decision model has no ralphex usage limit
+    if not decidelaunch.is_decide(s.meta) and starts_runner(s) and t < limit_end(s):
         return Decision(WAIT, 'its usage limit has not reset', True)
     return Decision(RESTART, f'its resume as {resuming} is not finished' if resuming
                     else 'its supervisor is lost', True)
@@ -113,6 +119,12 @@ def open_resume(s):
     data = record.get('data') if isinstance(record, dict) else None
     reserved = data.get('session') if isinstance(data, dict) else None
     return reserved if isinstance(reserved, str) else None
+
+
+def half_started(reserved):
+    """True when a kill stopped a resume after its session.json and before its supervisor."""
+    return (common.state_root() / 'sessions' / reserved / 'session.json').is_file() \
+        and not launched(reserved)
 
 
 def starts_runner(s):
@@ -234,6 +246,8 @@ def check(t=None):
             found[s.id] = check_session(s, everyone, t)
         except (Exception, SystemExit) as exc:  # a damaged session never stops the others
             found[s.id] = Decision(ERROR, f'{type(exc).__name__}: {exc}', False)
+    for name, outcome in conductwatch.watch_pass().items():
+        found[name] = Decision(*outcome)
     for flow, outcome in wakeplan.watch_pass(t, everyone.values(), flow_finished).items():
         found[flow] = Decision(*outcome)
     for flow, outcome in idlewake.watch_pass(t, everyone.values()).items():
@@ -303,7 +317,8 @@ def resume(s, t):
         problem = login_problem(s, env)
         if problem:
             return refuse(s, problem)
-        if not count(s):
+        # the one restart of a decision model is its budget: no count, no progress mark
+        if not decidelaunch.is_decide(s.meta) and not count(s):
             return give_up(s, t)
     common.crash_point('watchdog.restart.decided')
     result = resume_child(s.id, env)
@@ -508,7 +523,8 @@ def new_work(t, failed):
             if s.id not in failed and (common.session_active(s.st)
                                        or decide(s, everyone, t).work):
                 return True
-    return wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
+    return conductwatch.has_work(failed) \
+        or wakeplan.has_work(t, everyone.values(), flow_finished, failed) \
         or idlewake.has_work(t, everyone.values(), failed)
 
 

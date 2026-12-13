@@ -58,6 +58,20 @@ def hidden(repo):
         out.write(''.join(f'/{name}\n' for name in CONFIGS))
 
 
+def driver_off(config):
+    """Add `driver_steps = off` to the autopilot config file `config` of a test (its
+    AUTOPILOT_CONFIG or `<repo>/.autopilot/config`), so no conductor starts for a flow of the test.
+
+    The driver runs the steps of a flow by default since Story 14, and `flow start --kind` or
+    `flow kind` then starts a real conductor. Two kinds of test call this: a test of the old
+    worker path, and a test in a subprocess that reads only the flow file and cannot fake the
+    launch (an in-process test fakes `conductlaunch.start` instead)."""
+    path = Path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8', newline='\n') as out:
+        out.write('driver_steps = off\n')
+
+
 def tool_path(path, routed=False):
     """path with a placeholder runner and claude (and the router of a routed test) at its end."""
     folders = [path, _folder('ralphex.windows', 'claude')]

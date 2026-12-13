@@ -490,7 +490,9 @@ class Harness(KillCase):
     def test_run_killed_ends_the_real_cli_at_a_point_and_the_state_stays_sound(self):
         repo = self.repo()
         args = ['flow', 'start', '--kind', 'simple', '--task', 'add caching']
-        env = autopilot_ready.isolated(self.dir)
+        env = dict(autopilot_ready.isolated(self.dir),
+                   AUTOPILOT_CONFIG=str(self.dir / 'autopilot.config'))
+        autopilot_ready.driver_off(env['AUTOPILOT_CONFIG'])  # no conductor: the state writes only
         self.run_killed(args, 'state-write.tmp', cwd=repo, env=env)
         self.assert_state_sound()
         self.assertEqual(list(self.state.rglob('flow.json')), [])  # killed before the rename
@@ -1114,9 +1116,11 @@ class RunNewWorktree(KillCase):
         env = {'AUTOPILOT_CLI': str(executable(folder / 'runner', RUNNER)),
                'AUTOPILOT_NO_ROUTER': '1', 'AUTOPILOT_CODEX_LOGIN_OK': '1',
                'AUTOPILOT_BACKOFF': '0', 'AUTOPILOT_WAKE': 'off', 'RALPHEX_CONFIG_DIR': none,
-               'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none, 'PYTHONUTF8': '1',
-               'TMUX': None, 'KITTY_LISTEN_ON': None,
+               'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': str(folder / 'autopilot.config'),
+               'PYTHONUTF8': '1', 'TMUX': None, 'KITTY_LISTEN_ON': None,
                'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
+        # the test runs the session of its flow itself: no conductor
+        autopilot_ready.driver_off(env['AUTOPILOT_CONFIG'])
         if os.name == 'nt':  # the model CLIs of the case are .py files
             env['PATHEXT'] = os.environ.get('PATHEXT', '') + os.pathsep + '.PY'
         git_out(folder, 'init', '-q', '-b', 'master', str(repo))

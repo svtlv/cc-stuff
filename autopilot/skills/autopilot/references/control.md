@@ -29,13 +29,22 @@ listed files are discarded. `AP resume <session>` starts a run again with
 the same plan, flags and flow, from the first open task. It also starts a
 plan session again, with the same description, flow and story.
 
+In a SIMPLE flow or an epic flow, a change request (`AP change add`) is the
+first answer for "Fix X", "Change task N", "skip task N" and "add a task".
+Run `AP change add --flow <flow> [--step <id>] --text "<the request of the
+user>"` ("Change Requests" in `orchestrator.md`). The conductor applies it at
+the next safe point, and a decision model revises the plan
+(`plan-revision.md`). The manual path (stop after the task, edit the plan,
+resume) is only the fallback: for a run with no flow, or when `change add`
+refuses and names this section.
+
 | User asks | Action |
 |---|---|
 | "What is it doing?", "how far is it?" | Answer from the last report: `tasks`, the last `updates`, and `activity` in plain words |
 | "What did it build so far?", "explain task 3" | Read the run branch: `git log --oneline <base>..HEAD`, `git show <commit>`, the plan. Explain with `explain-summarize` on the branch ("Reports for the User" in `report.md`). Read only; the run continues |
 | "Run the tests", "does it build?" | Not in the working tree while the runner uses it. Say what the last task's tests reported (from the log), or pause after the task and run them |
-| "Fix X", "change this code" | Offer: add X as a new task at the end of the plan (the runner builds it; plan edits wait for a safe point), or pause after this task, fix it on the branch, commit, resume |
-| "Change task N", "skip task N", "add a task" | Pause after this task, revise per `plan-revision.md` (mark a skipped task's boxes done with a note, never delete finished work), show the diff, resume |
+| "Fix X", "change this code" | In a flow: `AP change add`, then post its update lines. The fallback: add X as a new task at the end of the plan (the runner builds it; plan edits wait for a safe point), or pause after this task, fix it on the branch, commit, resume |
+| "Change task N", "skip task N", "add a task" | In a flow: `AP change add`, then post its update lines. The fallback: pause after this task, revise per `plan-revision.md` (mark a skipped task's boxes done with a note, never delete finished work), show the diff, resume |
 | "Use another model for the rest" | Pause after this task, change the router or runner setting (`autopilot-setup` reconfigure, or a runner flag on resume), resume |
 | "Pause", "stop after this task" | `AP stop <session> --after-task`; "never mind" → `AP stop <session> --cancel` |
 | "Resume", "continue" | `AP resume <session>` (a run or a plan session), then watch the new session |
@@ -46,8 +55,8 @@ plan session again, with the same description, flow and story.
 | "Where is the question?", a new message while a question is open | Answer the message, then end the reply with the "Open question" block ("Showing a Question" in `hosts.md`) |
 
 `AP stop` can name another session in its `session` field: the watchdog
-restarted yours, and the stop went to the session that goes on. Watch and
-resume that one.
+restarted yours, or a batch of change requests resumed it, and the stop went to
+the session that goes on. Watch and resume that one.
 
 Log every action the user asked for with `AP log <session> --kind decision
 --by user --text ... --reason ...` (the driver logs `stop --after-task` by
@@ -107,6 +116,7 @@ a flow that no chat watches. It is also automation, not a user instruction:
 |---|---|
 | `autopilot: reattach to flow <flow> (no chat watches it): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order ("Sleep and Network Loss" in `recovery.md`) |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run flow recover --flow <flow>, then flow next --flow <flow>` | Run both commands in this order |
+| `autopilot: reattach to flow <flow> (its conductor stopped): run flow next --flow <flow>, then post the missed updates` | The watchdog started the conductor 3 times with no progress ("The Conductor" in `driver.md`). Run `flow next`, then show the user the `recovery` line of the flow log. Start no subagent for the label `driver`: the conductor runs the design stage and the story stages |
 | `autopilot: reattach to flow <flow> (a lost run needs you): run watch-status` | A run with no `flow.json`: run `AP watch-status` and follow "Reattach" |
 
 **Note:** the line holds fixed text and the flow id only. The reason is in the
@@ -233,9 +243,9 @@ After a limit, a restart of the chat, or a new chat taking charge:
 2. Start `AP next <session> --catch-up` in the background: it continues
    after the last reported event and also returns an open prompt that an
    earlier chat saw, so it returns at once with everything missed. For a
-   session with no flow, it also checks the account of this chat. For a flow
-   with workers, start `AP flow next --flow <flow>` instead: only that call
-   checks the account. Before any wait for a limit, check the quota too
+   session with no flow, it also checks the account of this chat. For a flow,
+   start `AP flow next --flow <flow>` instead: only that call checks the
+   account. Before any wait for a limit, check the quota too
    ("Check the Account First" in `limits.md`).
 3. Post the missed lines as one block, headed `While I was away (<from>–<to>):`.
    Then continue the normal loop. Answer any open runner prompt; act on an
@@ -246,7 +256,7 @@ After a limit, a restart of the chat, or a new chat taking charge:
    "resume"; a `failed` one goes through `recovery.md`.
 5. A `lost` session (a run or a plan; its supervisor died) has not ended.
    Do what the last lines of `AP next` say: run `AP resume <session>` for
-   `resume:`, or in a flow with workers `AP flow recover --flow <flow>`
+   `resume:`, or in a flow `AP flow recover --flow <flow>`
    ("After a Kill" in `recovery.md`). For `no resume yet`, ask the user first:
    `AP resume` does not check the branch of the folder. The watchdog can be
    faster: then `AP resume` returns its session, and starts no second one.
@@ -275,35 +285,34 @@ AP next <old id> ─► ACCOUNT CHANGED ─► next: run AP next <new id> --catc
   For a flow, see "After an Account Change" in `orchestrator.md`. With no flow,
   show the step to the user, or run the `AP resume` command of the line.
 
-## Flows With Workers
+## A Flow
 
-In a flow with workers (`orchestrator.md`), the orchestrator chat owns
-every session of the flow. Workers start the sessions, but the update
-lines, the wake line and the hooks go to the orchestrator.
+In a flow (`orchestrator.md`), the orchestrator chat owns every session of
+the flow. The conductor starts the sessions, but the update lines, the wake
+line and the hooks go to the orchestrator.
 
-| v1 (one session) | Flow with workers |
+| v1 (one session) | Flow |
 |---|---|
 | `AP next <session>` | `AP flow next --flow <flow>` |
 | `AP next <session> --catch-up` | `AP flow next --flow <flow>` (a new chat gets the head question again with `REPLAY`) |
 | Wake line `autopilot: reattach to run <session> ...` | `autopilot: reattach to flow <flow> (...)`, one line per flow |
 | The hooks name `AP next <session>` | The hooks name `AP flow next --flow <flow>` |
 | `AP watch-status` | `AP flow list --active`, then `AP flow status --flow <flow>` |
-| `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action and the brief for each lost worker and session ("Restart a Worker" in `orchestrator.md`) |
+| `AP resume <session>` for a lost session | `AP flow recover --flow <flow>`: the action for each lost session ("Recover the Flow" in `orchestrator.md`) |
+| A change of the plan: stop, edit, resume | `AP change add --flow <flow>` ("Mid-Run Requests") |
 
-A worker reads its own session with `next <session> --worker <label>`.
-Its worker lease does not count as a watching chat: only `flow next`
-does. After the start of a plan or a run it hands off the wait and ends
-("The Handoff" in `orchestrator.md`), so a story often has no live worker. A
-request about one story then goes through the same commands as in v1
-(`stop <session> --after-task`, `resume`), run by the chat or a new worker.
+Only `flow next` counts as a watching chat. A stop or a resume of one story
+goes through the same commands as in v1 (`stop <session> --after-task`,
+`resume`), run by the chat.
 
 ## Stop a Whole Flow
 
 ```
 AP flow stop --flow <flow> [--after-task] [--reason T]
      │
-     ├─ flow state ─► stopping: plan, plan-review, run, resume, design start
-     │                and design worktree refuse new launches of the flow
+     ├─ flow state ─► stopping: plan, plan-review, design create, design review, run, resume,
+     │                design start and design worktree refuse new launches
+     │                of the flow
      ├─ at once ─────► cancel the open questions, stop every live session,
      │                 mark the active claims stopped ─► stopped
      └─ --after-task ► each runner finishes and commits its current task;
@@ -311,7 +320,7 @@ AP flow stop --flow <flow> [--after-task] [--reason T]
 ```
 **Note:** both forms block new runner launches at once. The at-once form
 ends everything now. The `--after-task` form lets each runner reach its
-task boundary, so its worker can still answer what the runner needs.
+task boundary, so a question of the runner can still get its answer.
 Both forms report `stopping` while a Git command of the flow still runs.
 
 | User says | Action |
@@ -320,10 +329,9 @@ Both forms report `stopping` while a Git command of the flow still runs.
 | "Stop after the current tasks" | `AP flow stop --flow <flow> --after-task` |
 | "Stop story 3 only" | `AP stop <session of story 3> --after-task`; the other stories continue |
 
-After `flow stop`, stop the finished worker subagents with the host tool.
-A worker in `question wait` gets `cancelled` and returns. `flow next`
-reports `FLOW stopping → stopped` when no claim and no live session is
-left. Then write the final report. A stopped flow does not start again:
-start a new flow for the remaining work. A new flow does not take over the
+After `flow stop`, the chat has nothing more to stop: the conductor stops its
+sessions and ends. `flow next` reports `FLOW stopping → stopped` when no
+claim and no live session is left. Then write the final report. A stopped
+flow does not start again: start a new flow for the remaining work. A new flow does not take over the
 `epic/<slug>` branch: merge its finished stories first, then write the
 remaining stories as an epic with another slug.

@@ -136,6 +136,57 @@ class CrashPoint(TempDir):
         gate.write_text('go')
         self.assertFalse(done.exists())  # an unstored child never works on
 
+    @unittest.skipIf(os.name == 'nt', 'the gate needs a POSIX shell')
+    def test_a_kill_before_the_note_of_the_pid_leaves_no_child_at_work(self):
+        done, pid_file = self.dir / 'child-done.txt', self.dir / 'pid'
+        child = [sys.executable, '-c', f'open({str(done)!r}, "w").write("ok")']
+        res = run_python(f'''
+            import os, signal
+            from autopilot_driver import common
+
+            def note(label, pid):
+                with open({str(pid_file)!r}, 'w') as fh:
+                    fh.write(str(pid))
+                os.kill(os.getpid(), signal.SIGKILL)
+
+            common.CHILD_WATCH.append(note)
+            common.run_quiet({child!r}, label='slow')
+            ''')
+        self.assertEqual(res.returncode, -9)
+        pid = int(pid_file.read_text())
+        for _ in range(100):
+            if not common.pid_alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(common.pid_alive(pid))
+        self.assertFalse(done.exists())  # its command never started
+
+    @unittest.skipIf(os.name == 'nt', 'the gate needs a POSIX shell')
+    def test_a_command_found_by_a_relative_path_entry_of_the_child_is_gated_too(self):
+        folder = self.dir / 'child-folder'
+        (folder / 'bin').mkdir(parents=True)
+        tool = folder / 'bin' / 'tool-in-child-folder'
+        tool.write_text('#!/bin/sh\nexit 0\n')
+        tool.chmod(0o755)
+        kwargs = {'args': ['tool-in-child-folder'], 'cwd': folder, 'env': {'PATH': 'bin'}}
+        self.assertEqual(os.getcwd() == str(folder), False)
+        self.assertIsNotNone(procinfo.gated(kwargs))  # a bare which() looks in the cwd of the parent
+        self.assertIsNone(procinfo.gated(dict(kwargs, args=['no-such-tool'])))
+
+    def test_a_labelled_child_keeps_its_arguments_and_its_start_token(self):
+        tokens = []
+        note = lambda label, pid: tokens.append(common.process_token(pid))  # noqa: E731
+        common.CHILD_WATCH.append(note)
+        self.addCleanup(common.CHILD_WATCH.remove, note)
+        text = 'two words; $HOME "quoted" \'single\'\nline'
+        code, out = common.run_quiet(
+            [sys.executable, '-c', 'import os, sys; sys.path.insert(0, sys.argv[1])\n'
+             'from autopilot_driver import common\n'
+             'print(repr((sys.argv[2], sys.stdin.read(), common.process_token(os.getpid()))))',
+             str(SCRIPTS), text], label='slow')
+        self.assertEqual((code, out), (0, repr((text, '', tokens[0]))))
+        self.assertIsNone(common.run_quiet(['no-such-command-here'], label='slow')[0])
+
     def test_a_labelled_child_that_times_out_is_stopped(self):
         code, out = common.run_quiet([sys.executable, '-c', 'import time; time.sleep(30)'],
                                      timeout=0.5, label='slow')

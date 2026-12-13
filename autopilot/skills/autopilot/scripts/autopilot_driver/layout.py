@@ -48,6 +48,19 @@ def rel(repo, path):
         return Path(path).resolve().as_posix()
 
 
+def repo_relative(repo, path):
+    """An absolute path inside the repository as a POSIX path relative to it. A relative path,
+    and a path outside the repository, stay as they are (the runner prints both forms)."""
+    if not path or not Path(path).is_absolute():
+        return path
+    for base, full in ((Path(repo), Path(path)), (Path(repo).resolve(), Path(path).resolve())):
+        try:
+            return full.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return path
+
+
 def plans_dir(repo):
     """(path relative to the repo, source) of the effective runner plans_dir."""
     value = runner_settings(cli_config_paths(repo)).get('plans_dir', '')
@@ -134,13 +147,20 @@ def lacks_safety_rules(plan):
     return not any(line.rstrip() == SAFETY_HEADING for line in lines)
 
 
-def ensure_safety_rules(plan):
+def ensure_safety_rules(plan, root=None):
     """Put the safety section into the plan, before its first task, once. True when it did.
+
+    root: a folder that the plan must stay in (a story run: its worktree). The plan is resolved
+    first and written at its real path, so a link that leads out of root (a link made after the
+    plan was checked) never gets a write: ValueError.
 
     A `##` heading right above the first task (`## Implementation Steps`) stays with its
     tasks: the section goes above it. The line ends of the file stay as they are.
     """
     plan = Path(plan)
+    if root is not None:
+        plan = plan.resolve()
+        plan.relative_to(Path(root).resolve())  # ValueError: outside the folder
     if not lacks_safety_rules(plan):
         return False
     lines = plan.read_bytes().decode('utf-8', 'surrogateescape').splitlines(keepends=True)

@@ -126,7 +126,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r'(?m)^ok +test_alpha\.py +3 tests +0 skipped +\d+\.\d s$')
         self.assertRegex(out, r'(?m)^ok +test_beta\.py +3 tests +1 skipped +\d+\.\d s$')
-        self.assertIn('Ran 6 tests in 2 files: 1 skipped, 0 failed runs', out)
+        self.assertIn('Ran 6 tests in 2 files (unit): 1 skipped, 0 failed runs', out)
         self.assertIn('  skipped test_beta.Beta.test_five: no such tool\n', out)
         self.assertNotIn('the output of a good file', out)
         res = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', str(self.dir)],
@@ -153,7 +153,7 @@ class RunTests(unittest.TestCase):
         self.assertIn('AssertionError: the reason of the failure', out)
         self.assertIn("No module named 'nowhere_x'", out)  # a file that cannot be loaded
         self.assertNotIn('the output of a good file', out)
-        self.assertIn('Ran 5 tests in 3 files: 1 skipped, 2 failed runs', out)
+        self.assertIn('Ran 5 tests in 3 files (unit): 1 skipped, 2 failed runs', out)
         self.assertEqual(sorted(re.findall(r'(?m)^  FAILED  (.*)$', out)),
                          ['test_bad.py', 'test_broken.py'])
 
@@ -177,7 +177,7 @@ class RunTests(unittest.TestCase):
         code, out = self.call(alone=ALONE)
         self.assertEqual(code, 0, out)
         self.assert_alone_last()
-        self.assertIn('Ran 6 tests in 2 files: 1 skipped, 0 failed runs', out)
+        self.assertIn('Ran 6 tests in 2 files (unit): 1 skipped, 0 failed runs', out)
         self.assertRegex(out, r'(?m)^ok +test_alpha\.Alone \(alone\) +2 tests')
 
     def test_an_alone_class_that_its_file_does_not_have_is_a_failure(self):
@@ -192,7 +192,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assert_alone_last()
         self.assertEqual(len({r['temp'] for r in self.ran()}), 4)  # one for each class
-        self.assertIn('Ran 6 tests in 2 files: 1 skipped, 0 failed runs', out)
+        self.assertIn('Ran 6 tests in 2 files (unit): 1 skipped, 0 failed runs', out)
 
     def test_by_class_reports_a_file_that_has_no_classes_to_run(self):
         self.write(test_bad=BAD, test_broken='import nowhere_x', test_exit='import os\nos._exit(0)')
@@ -206,17 +206,17 @@ class RunTests(unittest.TestCase):
 
     def test_ci_and_the_repository_rules_name_the_script(self):
         workflow = (ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8')
-        self.assertIn('run: python scripts/run_tests.py\n', workflow)
+        self.assertIn('run: python scripts/run_tests.py --all\n', workflow)
         rules = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         body = rules.split('\n## Running the Tests\n', 1)[1].split('\n## ', 1)[0]
-        for text in ('python3 scripts/run_tests.py ', 'the CI command', '`ALONE`',
+        for text in ('python3 scripts/run_tests.py ', 'the CI command', '--integration', '--all', '`ALONE`',
                      'python3 -m unittest discover -s tests'):
             with self.subTest(text=text):
                 self.assertIn(text, body)
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
             run_tests.main(['--help'])
         flags = set(re.findall(r'(?<![\w-])--[a-z][a-z-]*', body))
-        self.assertIn('--by-class', flags)
+        self.assertLessEqual({'--by-class', '--integration', '--all'}, flags)
         self.assertLessEqual(flags, set(re.findall(r'--[a-z][a-z-]*', out.getvalue())))
 
     def test_each_alone_class_of_this_repository_exists(self):
@@ -226,6 +226,54 @@ class RunTests(unittest.TestCase):
                 module, cls = name.split('.')
                 text = (ROOT / 'tests' / f'{module}.py').read_text(encoding='utf-8')
                 self.assertRegex(text, rf'(?m)^class {cls}\(')
+
+    def test_each_integration_name_is_a_test_file(self):
+        self.assertEqual(len(set(run_tests.INTEGRATION)), len(run_tests.INTEGRATION))
+        for name in run_tests.INTEGRATION:
+            with self.subTest(name=name):
+                self.assertTrue((ROOT / 'tests' / f'{name}.py').is_file())
+
+    def write_sets(self):
+        self.write(recorded=RECORDED, test_alpha=ALPHA, test_beta=BETA, test_bad=BAD)
+
+    def files_of(self, out):
+        return sorted(re.findall(r'(?m)^(?:ok|FAILED) +(test_\w+)\.py ', out))
+
+    def test_the_plain_run_has_no_integration_file(self):
+        self.write_sets()
+        with mock.patch.object(run_tests, 'INTEGRATION', ('test_alpha',)):
+            code, out = self.call()
+        self.assertEqual(self.files_of(out), ['test_bad', 'test_beta'])
+        self.assertIn('files (unit):', out)
+
+    def test_integration_runs_only_the_integration_files(self):
+        self.write_sets()
+        with mock.patch.object(run_tests, 'INTEGRATION', ('test_alpha', 'test_beta')):
+            code, out = self.call('--integration')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.files_of(out), ['test_alpha', 'test_beta'])
+        self.assertIn('in 2 files (integration):', out)
+
+    def test_all_runs_every_file(self):
+        self.write_sets()
+        with mock.patch.object(run_tests, 'INTEGRATION', ('test_alpha',)):
+            code, out = self.call('--all')
+        self.assertEqual(self.files_of(out), ['test_alpha', 'test_bad', 'test_beta'])
+        self.assertIn('in 3 files (all):', out)
+
+    def test_the_flags_integration_and_all_together_are_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            run_tests.main(['--integration', '--all'])
+        self.assertIn('not allowed with', err.getvalue())
+
+    def test_the_other_options_work_in_each_mode(self):
+        self.write_good()
+        with mock.patch.object(run_tests, 'INTEGRATION', ('test_alpha',)):
+            for flag, count in (('--integration', 3), ('--all', 6)):
+                with self.subTest(flag=flag):
+                    code, out = self.call(flag, '--by-class', alone=ALONE)
+                    self.assertEqual(code, 0, out)
+                    self.assertIn(f'Ran {count} tests', out)
 
 
 if __name__ == '__main__':

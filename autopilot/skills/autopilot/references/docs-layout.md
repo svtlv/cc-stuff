@@ -6,7 +6,7 @@ and the backlog README skeleton.
 
 | Folder | Holds | Made by |
 |---|---|---|
-| `docs/designs/` | Epics: `<YYYYMMDD>-<slug>.md` design documents | the design worker |
+| `docs/designs/` | Epics: `<YYYYMMDD>-<slug>.md` design documents | the design step of the runner (`AP design create`), which the conductor starts |
 | `docs/designs/completed/` | Finished epics | `AP design publish` |
 | `docs/plans/` (the runner's `plans_dir`) | Stories: one ralphex plan per story or SIMPLE task | `AP plan` |
 | `docs/plans/completed/` | Plans that the runner finished and moved | the runner |

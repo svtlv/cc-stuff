@@ -24,6 +24,12 @@ def tag(meta, info=None, waiting_qid=None):
             else f'[{kind}{more}]')
 
 
+def skipped_line(entry):
+    """The `⏩` update line of a flow decision that nobody was asked: `decide = 0`, or a trivial
+    prompt that a decision model answered for the conductor (its reason `trivial: <why>`)."""
+    return f"⏩ {entry.get('text')} ({entry.get('reason') or NOT_ASKED})"
+
+
 def answer_line(q):
     ap, qid = 'AP', q['qid']
     kind = q['kind']

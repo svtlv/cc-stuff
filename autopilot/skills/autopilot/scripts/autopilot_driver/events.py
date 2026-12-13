@@ -7,8 +7,24 @@ from .ini import cli_config_paths, runner_settings
 from .docsconfig import parse_wrapper
 
 
-SPEC_FLAGS = {'plan_model': '--plan-model', 'task_model': '--task-model',
-              'review_model': '--review-model'}
+# reasons of the router's "availability unknown" warning, with a plain explanation
+AVAILABILITY_REASONS = {
+    'not_reported': 'The usage check answered but gave no quota value. The run continues.',
+}
+
+
+def router_warning_line(text):
+    """The update line of a router warning: a known reason gets its plain explanation."""
+    head, _, reason = (text or '').rpartition(': ')
+    why = AVAILABILITY_REASONS.get(reason) if head.endswith('availability unknown') else None
+    return f"⚠ Router: {text}" + (f". {why}" if why else '')
+
+
+SPEC_FLAGS = {'plan_model': '--plan-model', 'design_model': '--design-model',
+              'task_model': '--task-model', 'review_model': '--review-model'}
+DESIGN_MODES = ('design', 'design-review')
+# the phase names of a design session in its chat lines (it prints the plan headers)
+DESIGN_PHASES = {'planning': 'designing', 'plan review': 'design review'}
 
 
 def current_run(events):
@@ -19,11 +35,11 @@ def current_run(events):
     return events[cut:]
 
 
-def model_setup(repo, cli_args=(), executor='claude'):
+def model_setup(repo, cli_args=(), executor='claude', mode=None):
     """How the runner picks models in repo: each phase spec with where it is set, and routing.
 
     {'specs': {key: {'value', 'where'}}, 'routed': {'claude': bool, 'codex': bool},
-     'executor': ...}. A run flag (--task-model=...) beats the repo config, which beats
+     'executor': ..., 'mode': the session mode or None}. A run flag (--task-model=...) beats the repo config, which beats
     the global one.
     """
     paths = cli_config_paths(repo)
@@ -42,7 +58,7 @@ def model_setup(repo, cli_args=(), executor='claude'):
                 specs[key] = {'value': value, 'where': f'{flag}={value} on the run'}
     eff = runner_settings(paths)
     wrapper = parse_wrapper(repo, eff.get('codex_command'))
-    return {'specs': specs, 'executor': executor or 'claude',
+    return {'specs': specs, 'executor': executor or 'claude', 'mode': mode,
             'routed': {'claude': ROUTER in eff.get('claude_command', ''),
                        'codex': bool(wrapper and wrapper['routes'])}}
 
@@ -51,7 +67,8 @@ def step_pins(setup, phase, section):
     """{'model': where or None, 'effort': where or None}: the config that fixes each field.
 
     Follows the runner: tasks use task_model; reviews and finalize review_model, else
-    task_model; planning plan_model, else task_model; the external codex review (claude
+    task_model; planning plan_model, else task_model; a design session design_model, else
+    plan_model, else task_model; the external codex review (claude
     mode) codex_model and codex_reasoning_effort. Under the codex executor an unset half of a
     spec inherits codex_model / codex_reasoning_effort.
     """
@@ -70,6 +87,8 @@ def step_pins(setup, phase, section):
     key = {'implementing tasks': ('task_model',),
            'planning': ('plan_model', 'task_model'),
            'plan review': ('plan_model', 'task_model')}.get(phase, ('review_model', 'task_model'))
+    if setup.get('mode') in DESIGN_MODES:
+        key = ('design_model', 'plan_model', 'task_model')
     s = spec(*key)
     model, _, effort = (s['value'] if s else '').partition(':')
     pins = {'model': s['where'] if s and model else None,
@@ -273,8 +292,11 @@ def event_line(e):
     if k == 'task-waiting':
         return f"… {task}: {title}: boxes ticked, waiting for the commit"
     if k == 'phase-start':
+        phase = e['phase']
+        if e.get('noun') == 'design':  # the section stays the runner's own words
+            phase = DESIGN_PHASES.get(phase, phase)
         return ' · '.join(x for x in (
-            f"▶ {e['phase'][:1].upper()}{e['phase'][1:]}: {e['section']}",
+            f"▶ {phase[:1].upper()}{phase[1:]}: {e['section']}",
             model_label(e.get('model'), e.get('how')), e.get('how')) if x)
     if k == 'commit':
         return f"• Commit {e['commit']}: {e['subject']}"
@@ -285,7 +307,7 @@ def event_line(e):
         return (f"⚠ Router fallback on {where}: {why}. Not chosen by agrouter; "
                 f"runs on {e.get('cli') or 'CLI'} defaults: {fallback_values(e)}.")
     if k == 'router-warning':
-        return f"⚠ Router: {e.get('text')}"
+        return router_warning_line(e.get('text'))
     if k == 'stalled':
         where = f"{task}: {title}" if e.get('title') else e.get('section') or 'the run'
         return f"⚠ No output for {e['minutes']} min on {where}. Checking the log."
@@ -356,9 +378,16 @@ def event_line(e):
                 + (f"\n{e['text']}" if e.get('text') else ''))
     if k == 'review-skipped':
         return f"• External review skipped ({e.get('how')})."
-    if k == 'plan-review':
-        text = e.get('text') or ''
-        return f"{'⚠' if e.get('warning') else '•'} Plan review: {text[:1].upper()}{text[1:]}."
+    if k == 'plan-review':  # scan_review gives the event of a design session the noun design
+        text, noun = e.get('text') or '', 'Design' if e.get('noun') == 'design' else 'Plan'
+        return f"{'⚠' if e.get('warning') else '•'} {noun} review: {text[:1].upper()}{text[1:]}."
+    if k == 'design-written':
+        return f"✓ Design written: {e.get('path') or 'path unknown'}."
+    if k == 'epic-problems':
+        return (f"⚠ The epic has problems, so no story of it can start: "
+                f"{e.get('path') or 'path unknown'}.")
+    if k == 'design-review-done':
+        return f"✓ Design review completed in {e.get('elapsed') or 'unknown time'}."
     if k == 'error':
         return f"⚠ {e.get('line')}"
     if k == 'heartbeat':

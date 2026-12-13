@@ -166,6 +166,11 @@ class Record(Handoffs):
         self.assertIn(text, str(caught.exception))
         self.assertEqual(self.flow_json(flow)['workers'], before)
 
+    def test_the_claim_of_the_conductor_makes_no_handoff(self):
+        flow = self.epic()
+        flows.claim(flow, 'driver', 'run')
+        self.refused('belongs to the conductor', flow, worker='driver', question='q-1')
+
     def test_what_is_refused(self):
         flow, sid = self.running()
         self.refused('has no active claim', flow, 'nobody', session=sid)

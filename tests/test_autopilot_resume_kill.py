@@ -52,9 +52,12 @@ class SupervisorKilled(kill.KillCase):
             'AUTOPILOT_LIMIT_MIN': '1', 'AUTOPILOT_MAX_LIMIT_WAIT': '100000',
             'AUTOPILOT_NO_ROUTER': '1', 'AUTOPILOT_CODEX_LOGIN_OK': '1', 'AUTOPILOT_BACKOFF': '0',
             'AUTOPILOT_WAKE': 'off', 'AUTOPILOT_TIMEOUTS': '', 'PYTHONUTF8': '1',
-            'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none, 'AUTOPILOT_CONFIG': none,
+            'RALPHEX_CONFIG_DIR': none, 'AGROUTER_CONFIG_DIR': none,
+            'AUTOPILOT_CONFIG': str(self.dir / 'autopilot.config'),
             'TMUX': None, 'KITTY_LISTEN_ON': None,
             'PATH': autopilot_ready.tool_path(str(tools) + os.pathsep + os.environ['PATH'])}
+        # the test runs the sessions of its flows itself: no conductor
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])
         kill.git_out(self.dir, 'init', '-q', '-b', 'master', str(self.repo))
         (self.repo / self.plan).parent.mkdir(parents=True)
         (self.repo / self.plan).write_text(PLAN_TEXT, encoding='utf-8')

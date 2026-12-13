@@ -872,6 +872,7 @@ class ChatAccountFlow(FlowRepo):
         for var in ('CLAUDE_CONFIG_DIR', 'CODEX_HOME'):
             self.env.pop(var, None)
         self.env.update(HOME=str(self.home), USERPROFILE=str(self.home))
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the owner only
         patcher = unittest.mock.patch.dict(os.environ, {'HOME': str(self.home),
                                                         'USERPROFILE': str(self.home)})
         patcher.start()

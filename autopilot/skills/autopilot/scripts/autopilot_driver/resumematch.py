@@ -10,14 +10,14 @@ import os
 from pathlib import Path
 
 from .common import read_json, ROUTER, state_root, write_json
-from .ini import is_true
+from .ini import is_true, PHASE_MODEL_KEYS
 
 
 # the first ralphex.windows that resumes the session of an interrupted step after a restart
 SESSION_RESUME_MIN = (1, 7, 0, 6)
 SESSION_RESUME_RELEASE = 'v{}.{}.{}-windows.{}'.format(*SESSION_RESUME_MIN)
 
-PHASE_KEYS = ('plan_model', 'task_model', 'review_model')
+PHASE_KEYS = PHASE_MODEL_KEYS
 PIN_NOTE = ('ralphex still sends a configured pin on a resume. It does not keep the model of the '
             'interrupted session. A resume runs on the model that the config and the router give '
             'at that time.')
@@ -100,15 +100,16 @@ def target_key(repo, target):
     return os.path.normcase(os.path.realpath(path)) if os.path.isfile(path) else target
 
 
-def session_before(sessions, kind, repo, target):
-    """The session.json of the newest session of this kind, folder and target that is not done,
-    else None. sessions: the entries of list_sessions."""
+def session_before(sessions, kind, repo, target, mode=None):
+    """The session.json of the newest session of this kind, mode, folder and target that is not
+    done, else None. sessions: the entries of list_sessions. A plan, a plan review and a design
+    session of one text or file are different targets."""
     wanted = target_key(repo, target)
     root = state_root() / 'sessions'
     metas = (read_json(root / entry['session'] / 'session.json') for entry in sessions
              if entry['kind'] == kind and entry['status'] != 'done')
     found = [meta for meta in metas
-             if meta and meta.get('repo') == repo
+             if meta and meta.get('repo') == repo and meta.get('mode') == mode
              and target_key(repo, meta.get('target')) == wanted]
     return max(found, key=lambda meta: meta.get('created') or 0, default=None)
 
@@ -124,12 +125,12 @@ def executor_change(before, executor, command):
     return f'before: {was}; now: executor {executor}, command {command}'
 
 
-def start_decisions(sessions, kind, repo, target, command, source=None):
+def start_decisions(sessions, kind, repo, target, command, source=None, mode=None):
     """The decisions, as (text, reason, kind), of a start whose executor or command differ from
     the session before: the source of a `resume`, else the newest unfinished session of this
     kind, folder and target. sessions: the entries of list_sessions. command: the session.json
     keys of the new session."""
     before = read_json(state_root() / 'sessions' / source / 'session.json') if source \
-        else session_before(sessions, kind, repo, target)
+        else session_before(sessions, kind, repo, target, mode)
     changed = before and executor_change(before, command['executor'], command['runner_command'])
     return [(EXECUTOR_CHANGED, changed, 'recovery')] if changed else []

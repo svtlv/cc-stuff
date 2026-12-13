@@ -348,6 +348,16 @@ class WhichSessions(SwitchCase):
         self.poll(self.switched('A', 'B', holder=flow))
         self.assertEqual(sorted(self.stops), ['other', 'plan', 'run'])
 
+    def test_each_decision_model_moves_and_hides_no_other_session(self):
+        flow, a = self.make_flow(), self.profile('A')
+        self.session('plan', a, at=5, kind='plan', lost=True)  # a flow-level session: no step
+        for n, name in enumerate(('d1', 'd2')):
+            self.session(name, a, at=10 + n, kind='decide', target=f'{flow}.{name}',
+                         decision=f'{flow}.{name}')
+        self.poll(self.switched('A', 'B', holder=flow))
+        self.assertEqual(sorted(self.stops), ['d1', 'd2'])
+        self.assertEqual(sorted(self.resumes), ['d1', 'd2', 'plan'])
+
     def test_a_long_limit_session_is_named_and_not_moved(self):
         flow = self.one('A', 'B', status='failed')
         self.set_state('s1', limit={'handled_by': 'agent'})

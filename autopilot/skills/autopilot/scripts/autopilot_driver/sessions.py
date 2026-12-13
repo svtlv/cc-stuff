@@ -1,5 +1,5 @@
-"""Sessions: discovery (list), shims, tool checks, the session launch and the plan and
-plan-review commands. The run command is in runcmd."""
+"""Sessions: discovery (list), shims, tool checks and the session launch. The plan and
+plan-review commands are in plancmd, the run command is in runcmd."""
 import contextlib
 import hashlib
 import os
@@ -10,7 +10,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import account, common, gate, guard, hostenv, jobs, resumematch, watchdogjob
+from . import (
+    account, common, decidelaunch, gate, guard, hostenv, jobs, launchlog, resumematch,
+    watchdogjob)
 from .common import (
     die, emit, log_decision, now, read_json, ROUTER, SCRIPT,
     session_active, state_root, write_json)
@@ -18,14 +20,14 @@ from .findcli import find_cli
 from .timing import load_policy
 from .capabilities import (
     base_command, codex_fallback_args, codex_fallback_blocker, review_capability,
-    runner_has_plan_review, sandbox_advice)
+    runner_has_design, runner_has_plan_review, sandbox_advice)
+from .events import DESIGN_MODES
 from .ini import redact
 from .worktree import dirty_snapshot
 from .wake import host_session_id, own_tab
-from .layout import context_block, detect_layout, ensure_safety_rules, lacks_safety_rules
+from .layout import ensure_safety_rules, lacks_safety_rules, repo_relative
 from .flowdone import reopen
-from .flows import (
-    FlowError, launch_problem, load_flow, session_owner, step_description)
+from .flows import FlowError, launch_problem, load_flow, session_owner
 from .gitlock import story_launch
 
 
@@ -56,7 +58,8 @@ def list_sessions(repo=None, all_repos=False):
         st = read_json(d / 'state.json', {})
         out.append({'session': d.name, 'kind': meta['kind'], 'target': meta.get('target'),
                     'status': st.get('status'), 'alive': session_active(st),
-                    'created': meta.get('created_iso')})
+                    'created': meta.get('created_iso'),
+                    **({'mode': meta['mode']} if meta.get('mode') else {})})
     return out
 
 
@@ -236,7 +239,8 @@ def launch_supervisor(sdir, repo, flow):
             shutil.rmtree(sdir, ignore_errors=True)  # nothing started: no session to report
             die(problem + (f"; the files of this run are in {moved['path']}"
                            if moved.get('moved') else ''))
-        reopen(flow)  # first: after a kill, the flow of an orphan supervisor is open
+        # first: after a kill, the flow of an orphan supervisor is open
+        reopen(flow, run=read_json(sdir / 'session.json', {}))
         job = start_job(sdir, repo)
         common.crash_point('proc.supervisor.started')  # the supervisor runs on: an orphan
         for retry in (True, False):
@@ -327,6 +331,7 @@ def session_result(sdir, meta, st, method=None):
             'command': ' '.join(meta['argv']),
             'executor': meta.get('executor'),
             'executor_fallback_reason': meta.get('executor_fallback_reason'),
+            **({'mode': meta['mode']} if meta.get('mode') else {}),
             **({'plan_review': meta.get('plan_review')} if meta.get('kind') == 'plan' else {})}
 
 
@@ -351,7 +356,7 @@ def finish_launch(sdir, meta, flow):
     return session_result(sdir, meta, st)
 
 
-def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing=False):
+def new_command(cli, kind, target, cli_args, repo, prompt, mode, existing=False):
     """(session.json keys, decisions to log) of a new session: the runner argv with the flags
     that autopilot adds, and the executor that is usable now (none ends the command). A login
     that the driver cannot check never ends it. existing: a session of an existing flow, which
@@ -366,7 +371,7 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
         blocker = codex_fallback_blocker(repo, effective, cli_args) \
             if execution['fallback'] else None
         if execution['fallback'] and not blocker:
-            cli_args = codex_fallback_args(cli_args)
+            cli_args = codex_fallback_args(cli_args, runner_has_design(cli) is not False)
             executor, fallback = 'codex', {'executor_fallback_reason': execution['reason']}
             decisions.append(('switched this session to the Codex executor; phase models reset '
                               'to routing', execution['reason']))
@@ -386,7 +391,8 @@ def new_command(cli, kind, target, cli_args, repo, prompt, review_only, existing
                           f"{failed['reason']}; {sandbox_advice(failed)}", 'note'))
     argv = [cli, '--no-color']
     if kind == 'plan':
-        argv += ['--plan-review', target] if review_only else ['--plan', prompt or target]
+        argv += {'review': ['--plan-review', target], 'design-review': ['--design-review', target],
+                 'design': ['--design', prompt or target]}.get(mode, ['--plan', prompt or target])
     else:
         argv += [target]
     if not any(a == '--wait' or a.startswith('--wait=') for a in cli_args) \
@@ -436,14 +442,29 @@ def resumed_command(source, cli):
             **({'executor_fallback_reason': reason} if reason else {})}, decisions
 
 
+def ralphex_command(cli, kind, target, cli_args, repo, prompt, mode, flow, source):
+    """(session.json keys, decisions to log) of a ralphex runner session: the argv of source for
+    a resume, else a new one, with the executor that it starts with the configs of now."""
+    command, decisions = resumed_command(source, cli) if source else new_command(
+        cli, kind, target, cli_args, repo, prompt, mode, flow_exists(flow, repo))
+    # a resume keeps the argv, so a changed config can still change what the runner starts
+    command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
+    decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
+                                             source, mode)
+    return command, decisions
+
+
 def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, sid=None):
     """The checks, the session folder and the supervisor of start_session.
 
     session.json is the last file of the folder, written before the supervisor starts: a
     folder without it is a launch that a kill stopped early, and nothing reads it. With
-    restore_from in extra (a resume), the runner command is the one of that session.
+    restore_from in extra (a resume), the runner command is the one of that session. A session
+    of kind decide (decidelaunch) starts a decision model and no ralphex runner.
     """
-    cli = require_tools(cli_args)
+    chosen = decidelaunch.command(kind, extra, cli_args)  # a decision model: no ralphex runner
+    extra = decidelaunch.prepare(extra) if chosen else extra
+    cli = None if chosen else require_tools(cli_args)
     repo = common.git_root()
     if not repo:
         die('not inside a git repository')
@@ -454,17 +475,18 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         meta = read_json(sdir / 'session.json')
         if meta:
             return finish_launch(sdir, meta, flow)
+    mode = (extra or {}).get('mode')
+    review_only, design = mode == 'review', mode in DESIGN_MODES
+    if design and runner_has_design(cli) is False:
+        die(f'{Path(cli).name} has no --design (v1.7.0-windows.7+): upgrade with autopilot-setup')
+    key = (lambda t: resumematch.target_key(repo, t)) if mode == 'design-review' else str
     for s in list_sessions(repo):
-        if s['alive'] and s['kind'] == kind and s['target'] == target:
+        if s['alive'] and s['kind'] == kind and s.get('mode') == mode \
+                and key(s['target']) == key(target):
             die(f"session already active for this target: {s['session']}")
-    review_only = (extra or {}).get('mode') == 'review'
     source = (extra or {}).get('restore_from')
-    command, decisions = resumed_command(source, cli) if source else new_command(
-        cli, kind, target, cli_args, repo, prompt, review_only, flow_exists(flow, repo))
-    # a resume keeps the argv, so a changed config can still change what the runner starts
-    command['executor'], command['runner_command'] = runner_of(repo, command['argv'])
-    decisions += resumematch.start_decisions(list_sessions(repo), kind, repo, target, command,
-                                             source)
+    command, decisions = chosen or ralphex_command(cli, kind, target, cli_args, repo, prompt,
+                                                   mode, flow, source)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     reserved, sid = bool(sid), sid or new_session_id(kind)
     sdir = state_root() / 'sessions' / sid
@@ -472,7 +494,7 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         common.on_removed(sdir)
         shutil.rmtree(sdir)
     common.make_dirs(sdir / 'inbox')
-    review_native = runner_has_plan_review(cli) if kind == 'plan' else None
+    review_native = runner_has_plan_review(cli) if kind == 'plan' and not design else None
     if review_only and review_native is False:
         die(f"{Path(cli).name} has no --plan-review (it needs v1.7.0-windows.4 or newer): "
             'upgrade it with autopilot-setup')
@@ -481,7 +503,10 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
         plan = Path(repo) / target
         if source and resumematch.note_rules(source, lacks_safety_rules(plan)):
             decisions.append(resumematch.RULES_DECISION)
-        ensure_safety_rules(plan)
+        try:  # a story run stays in its worktree: a saved path may have changed to a link
+            ensure_safety_rules(plan, repo if (extra or {}).get('step') is not None else None)
+        except ValueError:
+            die(f'the plan {target} is not inside the worktree {repo}')
     _, start_branch = common.run_quiet(['git', 'branch', '--show-current'], cwd=repo)
     # the files that had changes before this flow: a move to a new worktree leaves them here
     baseline = None if flow else dirty_snapshot(repo)
@@ -498,33 +523,13 @@ def launch_session(kind, target, cli_args, max_restarts, flow, extra, prompt, si
     # a flow with flow.json: the worker (or the inline loop) sends the critical prompts of its
     # session with `question add`, so they wait for the question queue, with a safety deadline
     queued = load_flow(flow) is not None
+    # the plan of a plan review; never the epic of a design session (the guard reads plan_file)
     write_json(sdir / 'state.json', {'status': 'starting', 'seq': 0, 'events': [],
-                                     **({'plan_file': target} if review_only else {})})
-    log_decision(sdir, kind='note', by='autopilot', text=f'account: {account.label(record)}',
-                 reason='the supervisor and the runner run under this account')
-    if kind == 'plan' and review_native is False:
-        log_decision(sdir, kind='note', by='autopilot',
-                     text='the runner has no plan review: the plan gets no review by another model',
-                     reason=f'{Path(cli).name} is older than v1.7.0-windows.4; upgrade it with '
-                            'autopilot-setup')
-    for text, reason, *noted in decisions:
-        log_decision(sdir, kind=noted[0] if noted else 'decision', by='autopilot', text=text,
-                     reason=reason)
+                                     **({'plan_file': target} if review_only else {}),
+                                     **({'epic_file': repo_relative(repo, target)}
+                                        if mode == 'design-review' else {})})
     wt = (extra or {}).get('worktree') or {}
-    if wt.get('moved'):
-        names = ', '.join(wt['moved'][:8]) + (f" (+{len(wt['moved']) - 8} more)"
-                                              if len(wt['moved']) > 8 else '')
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text=f"moved {len(wt['moved'])} file(s) changed during the flow to "
-                          f"{wt['path']}: {names}",
-                     reason='the run works in a new worktree; the source checkout got these '
-                            'files back as committed'
-                            + (f"; restore problems: {'; '.join(wt['restore_problems'])}"
-                               if wt.get('restore_problems') else ''))
-    if wt.get('kept_here'):
-        log_decision(sdir, kind='decision', by='autopilot',
-                     text=f"copied but kept in the source checkout: {', '.join(wt['kept_here'][:8])}",
-                     reason='these files had changes before the flow started; only a copy moved')
+    launchlog.write(sdir, kind, cli, review_native, decisions, record, wt)
     meta = {
         'start_branch': start_branch or None,
         'kind': kind, 'target': target, 'repo': repo, **command,
@@ -549,44 +554,4 @@ def refuse_launch(flow):
     problem = launch_problem(flow)
     if problem:
         die(problem)
-
-
-def plan_prompt(desc, repo, no_context=False):
-    """(runner description, session extra): desc plus the context block, unless switched off."""
-    if no_context or not repo:
-        return desc, {'context': None}
-    layout = detect_layout(repo)
-    return f'{desc.rstrip()} {context_block(layout)}', {
-        'context': {'files': layout['context_files'],
-                    'backlog': layout['folders']['backlog']['path']}}
-
-
-def cmd_plan(args):
-    desc, step_extra = args.desc, {}
-    refuse_launch(args.flow)
-    repo = common.git_root()
-    if getattr(args, 'step', None) is not None:
-        if not args.flow:
-            die('--step needs --flow: the step belongs to the design of a flow')
-        try:
-            brief, step_extra = step_description(args.flow, args.step, repo)
-        except FlowError as exc:
-            die(str(exc))
-        desc = desc or brief
-    if not desc:
-        die('plan needs --desc, or --flow and --step for a story of a design')
-    require_setup(args.flow, args.cli_args)
-    prompt, extra = plan_prompt(desc, repo, getattr(args, 'no_context', False))
-    start_session('plan', desc, args.cli_args, args.max_restarts, args.flow,
-                  extra={**step_extra, **extra}, prompt=prompt)
-
-
-def cmd_plan_review(args):
-    """The runner's own review of an existing plan file (--plan-review), relayed like planning."""
-    plan = Path(args.plan)
-    if not plan.is_file():
-        die(f'plan file not found: {plan}')
-    require_setup(args.flow, args.cli_args)
-    start_session('plan', args.plan, args.cli_args, args.max_restarts, args.flow,
-                  extra={'mode': 'review'})
 

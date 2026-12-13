@@ -67,10 +67,14 @@ def wake_argv(tab, text):
     """The command that types text (and Enter) into tab."""
     spec = next(t for k, _, t in WAKE_TERMINALS if k == tab['kind'])
     quoted = text.replace('\\', '\\\\').replace('"', '\\"')
-    applescript = ('tell application "iTerm2"\nrepeat with w in windows\n'
+    # no session with the id (a closed tab) is an error: osascript then exits with code 1, so the
+    # caller goes on to the next target and does not count the line as sent
+    applescript = ('tell application "iTerm2"\nset found to false\nrepeat with w in windows\n'
                    'repeat with t in tabs of w\nrepeat with s in sessions of t\n'
-                   f'if id of s is "{tab["handle"]}" then tell s to write text "{quoted}"\n'
-                   'end repeat\nend repeat\nend repeat\nend tell')
+                   f'if id of s is "{tab["handle"]}" then\ntell s to write text "{quoted}"\n'
+                   'set found to true\nend if\n'
+                   'end repeat\nend repeat\nend repeat\n'
+                   'if not found then error "no session with this id"\nend tell')
     values = {'{bin}': tab.get('bin') or '', '{handle}': tab['handle'], '{text}': text,
               '{text_nl}': text + '\r', '{applescript}': applescript}
     argv = []
@@ -120,12 +124,11 @@ def send_commands(record, text):
     return found
 
 
-def deliver(record, text, notice):
-    """Bring the wake line text to the chat of record (its `tab` and `agent`), else show notice.
+def reach_chat(record, text):
+    """Send the wake line text to the first target of record that works: (how, error).
 
-    text and notice are fixed text and ids only, never repository text: the chat reads the line
-    as a message of the user. Returns (how, error): how is `typed into the <kind> tab`,
-    SENT_TO_AGENT or NOTIFIED; error is the end of the output of the last failed command, or None.
+    how is `typed into the <kind> tab` or SENT_TO_AGENT; it is None when no target worked
+    (no notification is tried). error is the end of the output of the last failed command.
     """
     error = None
     for how, argv in send_commands(record, text):
@@ -133,6 +136,19 @@ def deliver(record, text, notice):
         if code == 0:
             return how, error
         error = out[-200:]
+    return None, error
+
+
+def deliver(record, text, notice):
+    """Bring the wake line text to the chat of record (its `tab` and `agent`), else show notice.
+
+    text and notice are fixed text and ids only, never repository text: the chat reads the line
+    as a message of the user. Returns (how, error): how is `typed into the <kind> tab`,
+    SENT_TO_AGENT or NOTIFIED; error is the end of the output of the last failed command, or None.
+    """
+    how, error = reach_chat(record, text)
+    if how:
+        return how, error
     notify('autopilot', notice)
     return NOTIFIED, error
 

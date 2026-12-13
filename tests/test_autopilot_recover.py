@@ -21,8 +21,9 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 from autopilot_driver import (  # noqa: E402
-    account, acctswitch, chataccount, cli, common, delivery, flows, journal, questions, recover,
-    recovertext, uncommitted)
+    account, acctswitch, chataccount, cli, common, conductrec, delivery, flows, handoff, journal,
+    questions, recover, recovertext, timing, uncommitted)
+import autopilot_ready  # noqa: E402
 import test_autopilot_kill as kill  # noqa: E402  (a module import: its tests do not run twice)
 import test_autopilot_resume as resumes  # noqa: E402
 from test_autopilot_flows import DESIGN, git  # noqa: E402
@@ -182,6 +183,29 @@ class Recover(FlowState):
         self.assertEqual({k: item[k] for k in expected}, expected)
 
 
+class Briefs(Recover):
+    """No brief names a deleted reference or an agent of the plugin (Story 14): the brief of the
+    old worker path keeps only its facts."""
+
+    def test_each_role_gets_a_brief_with_no_agent_and_no_reference(self):
+        story = self.epic()
+        self.story(story, '2', 'failed')
+        design = flows.start_flow('complex', 'build the digest platform', str(self.repo))['flow']
+        for flow, worker, role in ((story, 'story-1', 'story 1'), (self.simple(), 'simple-1',
+                                                                  'simple'),
+                                   (design, 'design-1', 'design'),
+                                   (self.epic('1', '2', '3'), 'final-1', 'final')):
+            with self.subTest(role=role):
+                item = self.one(flow)
+                self.assertEqual((item['brief']['worker'], item['brief']['role']), (worker, role))
+                self.assertNotIn('agent_type', item['brief'])
+                self.assertEqual(item['brief']['text'].splitlines()[0],
+                                 f'worker: {worker} (role: {role})')
+                text = recovertext.recover_text(self.recover(flow))
+                for words in ('agent type', 'autopilot:', 'references/'):
+                    self.assertNotIn(words, text)
+
+
 class RecoverText(unittest.TestCase):
     """The exact text of a `flow recover` result, with every kind of item."""
 
@@ -290,6 +314,18 @@ class DesignStage(Recover):
         self.assertIn('flow: ' + self.flow + ': build the digest platform', brief['text'])
         self.assertIn(f'env: AUTOPILOT_STATE_DIR={self.state}', brief['text'])
 
+    def test_a_lost_conductor_gives_no_worker_and_the_key_off_the_old_item(self):
+        """The claim `driver` of a conductor (Story 11): the watchdog starts it again."""
+        self.claim(self.flow, 'driver', 'design')
+        conductrec.update(self.flow, state='waiting', stage='design')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            out = self.recover(self.flow)
+        self.assertEqual((out['items'], out['notes']), ([], []))
+        self.assertIn('its conductor runs it', out['why'])
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=False):
+            item = self.one(self.flow)
+        self.check(item, action='new-worker', stage='design', replaces=['driver'])
+
     def test_an_open_draft_keeps_its_question(self):
         self.claim(self.flow, 'design-1', 'design')
         self.draft('revise', text='fewer stories')
@@ -387,6 +423,71 @@ class DesignStage(Recover):
                    command=f'AP question wait {qid} --worker design-1')
 
 
+class DesignSessions(Recover):
+    """A lost session of the runner design step (mode design or design-review) is named so."""
+
+    def setUp(self):
+        super().setUp()
+        self.flow = flows.start_flow('complex', 'build the digest platform',
+                                     str(self.repo))['flow']
+
+    def lost(self, mode, status='running', **meta):
+        self.claim(self.flow, 'design-1', 'design')
+        return self.add_session(self.flow, 'plan', status, mode=mode, **meta)
+
+    def test_a_lost_design_create_session(self):
+        s = self.lost('design')
+        item = self.one(self.flow)
+        self.check(item, action='resume', session=s, command=f'AP resume {s}', step=None)
+        self.assertIn(f'design session {s} is lost (its supervisor is gone, status running)',
+                      item['why'])
+        self.assertIn(f'design session {s} is lost', item['brief']['text'])
+        self.assertIn(f'AP resume {s}', recovertext.recover_text(recover.plan(self.flow)))
+
+    def test_a_lost_design_review_session(self):
+        s = self.lost('design-review', target='docs/designs/x.md')
+        item = self.one(self.flow)
+        self.check(item, action='resume', session=s, command=f'AP resume {s}')
+        self.assertIn(f'design review session {s} is lost', item['why'])
+        self.assertNotIn(f'design session {s}', item['why'])
+
+    def test_a_plan_review_and_a_plan_session_keep_the_old_text(self):
+        s = self.lost('review')
+        self.assertIn(f'session {s} is lost', self.one(self.flow)['why'])
+        self.assertNotIn('design', self.one(self.flow)['why'])
+
+    def test_a_failed_design_session_is_named_and_resumes_the_same_way(self):
+        s = self.lost('design', status='failed')
+        self.change(s, 'state.json', last_error='boom')
+        item = self.one(self.flow)
+        self.check(item, action='resume', command=f'AP resume {s}')
+        self.assertIn(f'design session {s} failed: boom', item['why'])
+
+    def test_a_stopped_design_session_waits_for_the_user(self):
+        s = self.lost('design-review', status='stopped')
+        item = self.one(self.flow)
+        self.check(item, action='blocked', command=None,
+                   why=f'design review session {s} was stopped')
+        self.assertIn(f'Run AP resume {s} only when the user wants', item['user_step'])
+
+    def test_a_live_design_session_is_watched_by_the_flow_part(self):
+        self.claim(self.flow, 'design-1', 'design', lost=False)
+        s = self.add_session(self.flow, 'plan', live=True, mode='design')
+        common.write_json(self.sdir(s) / 'worker.json', {'pid': os.getpid(), 'worker': 'design-1'})
+        self.assertEqual(self.none(self.flow), 'no worker, session or operation is lost')
+
+    def test_the_resume_makes_no_new_command(self):
+        s = self.lost('design')
+        before = common.read_json(self.sdir(s) / 'session.json')
+        self.one(self.flow)
+        self.assertEqual(common.read_json(self.sdir(s) / 'session.json'), before)
+
+    def test_a_done_flow_gives_no_item(self):
+        self.lost('design')
+        self.edit_flow_json(self.flow, state='done')
+        self.assertEqual(self.recover(self.flow)['items'], [])
+
+
 class Triage(Recover):
 
     def test_the_chat_does_the_triage_itself(self):
@@ -401,6 +502,7 @@ class Triage(Recover):
         self.assertTrue(item['command'].startswith(
             f'AP flow kind --flow {flow} --kind complex --reason '), item['command'])
         self.assertIn(f"run here: {item['command']}", recovertext.recover_text(self.recover(flow)))
+        autopilot_ready.driver_off(self.env['AUTOPILOT_CONFIG'])  # no conductor: the command only
         self.assertEqual(self.ap(*ap_words(item['command']))['kind'], 'complex')
 
     def test_one_story(self):
@@ -436,6 +538,44 @@ class SimpleFlow(Recover):
                    worker='plan-1-r1', worker_lives=False, replaces=['plan-1'])
         self.assertIn('is lost (its supervisor is gone, status running)', item['why'])
         self.assertEqual((item['brief']['session'], item['brief']['role']), (s, 'simple'))
+
+    def test_a_conductor_owns_the_flow_until_it_is_closed(self):
+        """The claim `driver` of the conductor of a SIMPLE flow (Story 15): no chat worker."""
+        self.claim(self.flow, 'driver', 'plan')
+        self.add_session(self.flow, 'plan')  # a lost session of the flow: the conductor has it
+        conductrec.update(self.flow, state='running', stage='plan')
+        on = unittest.mock.patch.object(timing, 'driver_steps', return_value=True)
+        for fields in ({}, {'publish': {'pr': 'https://example.invalid/pr/1'}}):
+            with self.subTest(fields=fields), on:
+                self.edit_flow_json(self.flow, **fields)
+                out = self.recover(self.flow)
+                self.assertEqual((out['items'], out['notes']), ([], []))
+                self.assertIn('its conductor runs it', out['why'])
+        with on:
+            conductrec.update(self.flow, refused='no progress')
+            self.assertIn('its conductor stopped (no progress)', self.none(self.flow))
+            self.edit_flow_json(self.flow, state='done')
+            self.assertEqual(self.none(self.flow), 'it is done')
+
+    def test_the_key_off_or_a_stopped_record_gives_the_old_item(self):
+        self.claim(self.flow, 'driver', 'plan')
+        conductrec.update(self.flow, state='running', stage='plan')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=False):
+            self.check(self.one(self.flow), action='new-worker', stage='plan',
+                       replaces=['driver'])
+        conductrec.update(self.flow, state='stopped')
+        with unittest.mock.patch.object(timing, 'driver_steps', return_value=True):
+            self.check(self.one(self.flow), action='new-worker', stage='plan',
+                       replaces=['driver'])
+
+    def test_the_claim_of_the_conductor_needs_no_handoff_worker(self):
+        for label, needed in (('driver', []), ('simple-1', ['simple-1'])):
+            with self.subTest(label=label):
+                flow = self.simple()
+                flows.claim(flow, label, 'plan')
+                info = self.flow_json(flow)
+                info['workers'][label]['handoff'] = {'question': 'q-gone', 'next': 'go on'}
+                self.assertEqual([h['worker'] for h in handoff.needed(flow, info, {})], needed)
 
     def test_a_lost_planning_session_with_a_question(self):
         self.claim(self.flow, 'plan-1', 'plan')
@@ -1246,8 +1386,7 @@ class SilentWorker(SwitchedFlow):
         self.assertIn('worker design-1 was silent since the account change: send it this brief, '
                       'or start it again under this label:',
                       recovertext.recover_text(self.recover(self.flow)))
-        self.assertIn('worker: design-1 (role: design); follow references/worker.md',
-                      item['brief']['text'])
+        self.assertIn('worker: design-1 (role: design)\n', item['brief']['text'])
         return item
 
     def test_a_switch_with_no_session_continues_the_old_workers(self):

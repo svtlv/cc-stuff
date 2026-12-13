@@ -15,8 +15,14 @@ The next stage comes from what is done: a merged story, a published pull request
 draft never gives its own stage again.
 
 After an account switch (switchreport.FlowSwitch) the chat gets one more item, for the sessions
-that still must move: their parts get none. And a worker that was silent since then gets `continue`
+that still must move: their parts get none. The chat also gets the items of a kill in the question
+queue or in `flow wake`, and of a lost decision model (recoverchat). A decision model (a session
+of kind decide) is no session of a part. And a worker that was silent since then gets `continue`
 under its own label, in place of `watch` and `new-worker`: it can be alive or gone.
+
+A complex or simple flow that its conductor runs (`conductrec.owns`: `AP flow conduct`, live, lost
+or given up by the watchdog) gets no item for its parts: the claim `driver` is no chat worker, and
+the watchdog starts a lost conductor again. Only the items of the chat stay.
 
 A part whose claim has a handoff (`flow handoff`) gets no `watch`, no `question wait` and, for a
 CI wait, no `merge` while the driver waits. When it is due, the item goes to a new worker under
@@ -29,14 +35,16 @@ import re
 import shlex
 from pathlib import Path
 
-from . import ciwait, common, guard, handoff, journal, switchreport, wakeplan
+from . import (
+    ciwait, common, conductlaunch, conductrec, decidelaunch, flowdone, guard, handoff, journal,
+    recoverchat, switchreport, wakeplan)
 from .common import one_line, read_json
 from .flows import (
     claim_key, DONE, flow_questions, flow_sessions, lapsed_workers, lease_file, PENDING, ready_steps,
     require_flow, step_id, story_label)
 from .flowwatch import worker_quiet
 from .publish import RESULT_RE
-from .recoverbrief import brief, is_draft
+from .recoverbrief import brief, is_draft, session_label
 from .sessions import ENDED, REGISTER_WAIT_S, session_lost
 from .uncommitted import resume_lost, RESUME_LOST
 from .watch import lease_live
@@ -75,9 +83,10 @@ class Flow:
         self.steps = self.info.get('steps') or {}
         self.workers = self.info.get('workers') or {}
         self.lapsed = {w['worker'] for w in lapsed_workers(flow, self.info)}
+        self.conducted = conducted(flow, self.info)  # why no chat worker starts, or None
         self.switch = switchreport.FlowSwitch(flow, self.info)
         self.questions = flow_questions(flow)
-        self.sessions = []
+        self.sessions, self.decisions = [], []  # the decision models are no part of the work
         for entry in flow_sessions(flow):
             folder = common.state_root() / 'sessions' / entry['session']
             s = dict(entry, step=step_id(entry['step']), dir=folder,
@@ -85,7 +94,7 @@ class Flow:
                      st=read_json(folder / 'state.json', {}) or {})
             if s['status'] == 'starting' and not s['st'].get('pid'):  # it registers soon
                 s['alive'] = common.now() - created(s) < REGISTER_WAIT_S
-            self.sessions.append(s)
+            (self.decisions if decidelaunch.is_decide(s['meta']) else self.sessions).append(s)
         self.sessions.sort(key=lambda s: (created(s), s['session']))
         self.metas = {s['session']: s['meta'] for s in self.sessions}
         self.ops = [self.op(op) for op in journal.open_ops(common.flow_dir(flow) / 'ops')]
@@ -119,7 +128,9 @@ class Part:
         self.data, self.flow, self.info, self.sid = data, data.flow, data.info, sid
         self.step = data.steps.get(sid) or {}
         claims = sorted((w for w in data.workers.values() if w.get('state') == 'active'
-                         and step_id(w.get('step')) == sid), key=lambda w: w.get('claimed') or 0)
+                         and step_id(w.get('step')) == sid and not (
+                             data.conducted and w.get('worker') == conductrec.LABEL)),
+                        key=lambda w: w.get('claimed') or 0)
         self.lost = [w['worker'] for w in claims if w['worker'] in data.lapsed]
         self.claim = last(claims) or {}
         silent = [w for w in claims if data.switch.silent(w)]
@@ -172,6 +183,8 @@ class Part:
     def recover(self):
         """The item of this part. None: its work goes on. A text: it has no work now, and why
         (empty: nothing to say)."""
+        if self.data.conducted:
+            return self.data.conducted if self.sid is None else ''
         if any(op['running'] for op in self.ops):
             return None
         ops = [op for op in self.ops if not self.outdated(op)]
@@ -285,7 +298,7 @@ class Part:
                'failed': f"failed: {one_line(s['st'].get('last_error'))[:200] or 'no error text'}"
                }.get(status, f'is lost (its supervisor is gone, status {status})')
         switched = status not in ENDED and self.data.switch.why_stopped(s['session'])
-        why = switched or f"session {s['session']} {why}"
+        why = switched or f"{session_label(s['meta'])} {s['session']} {why}"
         # each handoff starts a new worker, so no worker can count the recovery rounds
         failed = sum(x['status'] == 'failed' for x in self.sessions)
         if self.handed and status == 'failed' and failed >= MAX_ROUNDS:
@@ -299,13 +312,14 @@ class Part:
         with no word of the user; only a handed question or CI wait tells what comes after it. A
         long limit of a handed session waits for the user or for its reset."""
         sid, handed = s['session'], self.handed or {}
+        label = session_label(s['meta'])
         if s['status'] == 'stopped' and not (handed.get('question') or handed.get('ci')):
-            return (f'session {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
+            return (f'{label} {sid} was stopped\nStart no worker. Run AP resume {sid} only when '
                     'the user wants this work to go on.')
         reset = handed and wakeplan.long_limit(s['dir'], s['meta'], s['st'], common.now())
         if not reset:
             return None
-        return (f'session {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
+        return (f'{label} {sid} hit a usage limit that resets at {wakeplan.local_iso(reset)}\n'
                 'Start no worker. Ask the user first ("Long Limits" in references/limits.md). '
                 'After the reset, run AP flow recover again.')
 
@@ -485,8 +499,7 @@ class Part:
         epic, steps = self.info['epic'], self.data.steps
         if any(s.get('state') != 'done' for s in steps.values()):
             return ''
-        merged = max((s.get('merged_at') or 0 for s in steps.values()), default=0)
-        if epic.get('pr') and (epic.get('published_at') or 0) >= merged:
+        if flowdone.epic_published(self.info):
             return f"it is finished: every story is merged, the pull request is {epic['pr']}"
         return Step('report', 'every story is merged: open the final pull request',
                     f'AP design publish --flow {self.flow} --worker {self.worker}')
@@ -521,6 +534,20 @@ class Part:
         return item
 
 
+def conducted(flow, info):
+    """Why no chat worker starts for a part of the flow: its conductor runs it. None when no
+    conductor owns the flow."""
+    if not conductrec.owns(flow, flowdone.flow_finished(info), info):
+        return None
+    rec = conductrec.read(flow) or {}
+    if rec.get('refused'):
+        log = common.flow_dir(flow) / conductlaunch.FOLDER / conductlaunch.LOG
+        return (f"its conductor stopped ({rec['refused']}): read {log}, then run AP flow "
+                f'conduct --flow {flow}')
+    return ('its conductor runs it (AP flow conduct, claim driver): the watchdog starts a lost '
+            'conductor again')
+
+
 def stage_of(s):
     """The stage of a session."""
     return 'run' if s['kind'] == 'run' else 'plan'
@@ -530,43 +557,6 @@ def publish_result(s):
     """The last result that publish logged for the run session s, or None."""
     return last([d['text'] for d in common.read_jsonl(s['dir'] / 'decisions.jsonl')
                  if d.get('by') == 'autopilot' and RESULT_RE.match(d.get('text') or '')])
-
-
-def queue_item(data):
-    """The item of the queue answers that a kill stopped: any call of the queue delivers them."""
-    stopped = [op for op in data.ops if op['kind'] == 'answer' and not op['running']]
-    if not stopped:
-        return None
-    part = Part(data)
-    part.by_chat()
-    bad = next((op for op in stopped if op.get('error')), None)
-    if bad:
-        return part.finish(bad)
-    return part.item('finish-op', data.info.get('stage'), 'a kill stopped the answer of '
-                     f"{', '.join(op['key'] for op in stopped)}", f'AP question list --flow {data.flow}')
-
-
-def switch_item(data):
-    """The item of the account switch: a call of the chat moves the sessions that are left."""
-    why = data.switch.due(data.ops)
-    if not why:
-        return None
-    part = Part(data)
-    part.by_chat()
-    return part.item('finish-op', data.info.get('stage'), why,
-                     f'AP flow next --flow {data.flow} --timeout 0')
-
-
-def wake_item(data):
-    """The item of a `flow wake` that a kill stopped: the chat runs the same command again."""
-    op = next((op for op in data.ops if op['kind'] == 'wake' and not op['running']
-               and not op.get('error')), None)
-    if not op:
-        return None
-    part = Part(data)
-    part.by_chat()
-    return part.item('finish-op', data.info.get('stage'), 'a kill stopped the record of a wake-up',
-                     f"AP flow wake --flow {data.flow} --at {(op.get('params') or {}).get('at')}")
 
 
 def plan(flow):
@@ -582,8 +572,9 @@ def plan(flow):
         return dict(out, why=f'it is {state}')
     parts = [Part(data)] + [Part(data, sid) for sid in data.steps]
     found = [(part, part.recover()) for part in parts]
-    items = [x for x in [switch_item(data), queue_item(data), wake_item(data),
-                         *(x for _, x in found)] if isinstance(x, dict)]
+    chat = Part(data)
+    chat.by_chat()  # the items that the chat does itself
+    items = recoverchat.items(data, chat) + [x for _, x in found if isinstance(x, dict)]
     if state == 'stopping':  # it starts nothing, but a runner that ends its task can still ask
         items = [i for i in items if i['action'] == 'watch']
         return dict(out, items=items, why=None if items else 'it is stopping')

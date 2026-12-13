@@ -608,6 +608,26 @@ class UserFiles(UserCase):
         mine.write_text('# new_name = y\n[other]\niteration_delay_ms = 1\n', encoding='utf-8')
         self.assertEqual(self.slots(self.changes()), [CHOICE, NEW_NAME])
 
+    def test_design_model_is_an_optional_new_change_for_a_file_that_lacks_it(self):
+        block = ('\n# design_model: model to use for design creation and design review\n'
+                 '# same model[:effort] syntax as plan_model.\n'
+                 '# falls back to plan_model when empty, then to task_model.\n'
+                 '# design_model =\n')
+        design = ('ralphex', '', 'design_model', 'new')
+        self.changes()
+        self.upgrade_runner(fixture('ralphex-template-new') + block)
+        # the user file has plan_model but no design_model: one optional `new` change
+        mine = self.glob('plan_model = opus\n')
+        found = self.changes()
+        self.assertEqual(self.slots(found), [design, CHOICE, DEFAULT, NEW_NAME])
+        self.assertEqual(self.required(), [])  # optional: it does not block the setup
+        # a user file that sets the key gets no change, here and in a repository file
+        mine.write_text('plan_model = opus\ndesign_model = :\n', encoding='utf-8')
+        self.assertNotIn(design, self.slots(self.changes()))
+        mine.write_text('plan_model = opus\n', encoding='utf-8')
+        self.local('design_model = opus:high\n')
+        self.assertNotIn(design, self.slots(self.changes()))
+
     def test_a_removed_setting_is_required_one_time_for_each_file(self):
         self.changes()
         local = self.local(f'old_name = {SECRETS[2]}\n')
@@ -1019,6 +1039,21 @@ class DoctorChanges(UserCase):
         self.assertEqual(code, 0, out)
         return {i['item'].split(':')[0]: i for i in out['items']
                 if i['item'].startswith('config')}
+
+    def test_the_internal_key_driver_steps_opens_no_change_and_no_problem(self):
+        # Story 4: no template line names the key until Story 14, and no check flags it
+        self.glob('driver_steps = on\n', 'autopilot.config')
+        self.local('# autopilot repository config\ndriver_steps = on\n', '.autopilot/config')
+        self.assertEqual(self.changes(), [])
+        self.autopilot_version('2.1.0')  # a new version compares the template keys again
+        self.assertEqual(self.changes(), [])
+        out, found = self.report()
+        self.assertEqual(found, {'required': [], 'optional': []})
+        self.assertEqual(out['setup_case'], 'ready', out['setup_gate'])
+        self.assertNotIn('driver_steps', json.dumps(out['warnings']))
+        self.assertTrue(all(row['ready'] for row in self.check().values()))
+        self.assertEqual(configvalid.response_times(
+            [self.tmp / 'autopilot.config', self.here / '.autopilot/config']), [])
 
     def test_setup_check_lists_the_recorded_changes_and_loads_no_config(self):
         self.assertTrue(self.check()['config_changes']['ready'])
@@ -1475,6 +1510,9 @@ class UpdateQuestions(unittest.TestCase):
                  'After an upgrade, `config-updates.md`')
         self.has(flat(SETUP_REFS / 'final-check.md'),
                  '"A Removed or Invalid Setting" in `config-updates.md`')
+        # the setup skill never asks about the epic row: `flow kind` shows it
+        self.has(flat(SETUP_REFS / 'final-check.md'), '`needed_for`', '`epic_runner`',
+                 'Do not ask about it here')
 
     def test_one_question_for_each_topic_in_the_words_of_the_user(self):
         heading = 'One Question for Each Topic'

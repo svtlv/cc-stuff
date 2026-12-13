@@ -35,6 +35,8 @@ def tool_info(name, env=None, fresh=False):
     fresh (the setup commands) reads it again.
     """
     path = shutil.which(name) if env is None else shutil.which(name, path=env.get('PATH', ''))
+    if not path and os.path.isfile(name):  # a file path that PATHEXT does not list (.py on Windows)
+        path = name
     if not path:
         return {'path': None, 'version': None}
     stamp = templaterecord.file_stamp(path)  # before the run: an upgrade during it shows later

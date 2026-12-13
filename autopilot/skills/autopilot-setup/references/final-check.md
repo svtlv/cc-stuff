@@ -38,7 +38,10 @@ AP setup-check --repo-tools <list> -- <runner flags>
   way. A sandbox gives "not checked", or a failure that a run does not have.
 
 It prints `ready`, `runner_path` and `items`. Each item is
-`{item, required, ready, text, fix}`.
+`{item, required, needed_for, ready, text, fix}`. `needed_for` is `null`, or
+`"epic"` for the row `epic_runner`: advice that the plan runner has the design
+step that an epic needs. That row has `required: false`, so it never changes
+`ready`. Do not ask about it here: `flow kind` shows it when an epic starts.
 
 In the `ready` case of Stage 1, a required problem of this check turns the
 case into `problems`. Say "The setup has problems:" with each problem and its

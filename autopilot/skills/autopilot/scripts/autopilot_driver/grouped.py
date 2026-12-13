@@ -6,6 +6,8 @@ together. The lines themselves are not stored: the session cursors stay where th
 lines are printed, so a kill loses none and the order stays.
 
 A worker (`next --worker`) gets none of them, and no chat is woken for one of a flow session.
+The start and the end of a decision model (`decision-start`, `decision-end`) are routine and have
+no line: the driver reads the result of the model.
 """
 import os
 
@@ -15,7 +17,7 @@ HOLD_S = float(os.environ.get('AUTOPILOT_HOLD_S', 1800))
 ROUTINE = frozenset({
     'task-start', 'task-done', 'task-waiting', 'all-tasks-done', 'phase-start', 'commit',
     'plan-review', 'review-skip-queued', 'review-skipped', 'router-warning', 'router-fallback',
-    'heartbeat'})
+    'heartbeat', 'decision-start', 'decision-end'})
 
 
 def routine(event):

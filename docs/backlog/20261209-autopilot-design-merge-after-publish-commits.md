@@ -1,7 +1,7 @@
 ---
 worth: yes
 added: 2026-12-09
-where: autopilot/skills/autopilot/scripts/autopilot_driver/epicmerge.py:304
+where: autopilot/skills/autopilot/scripts/autopilot_driver/epicmerge.py:361
 finding_key: autopilot-design-merge-after-publish-commits
 priority: P2
 ---
@@ -14,6 +14,8 @@ Seen on 2026-12-09 in Story 18 of the limit-recovery epic. The story worker publ
 `AP design merge 18` merged `published_sha` (3b81bb1), not the tip of the story branch (`epicmerge.py`, `step.get('published_sha')`). It reported `merged: true` and gave no warning. The two fix commits were not in the epic branch, and the pull request stayed open. The worker merged them by hand.
 
 The rule "publish again after a new commit" is not in `worker.md`, and the merge does not check it.
+
+Seen again on 2026-12-11 in Story 9 of the ralphex design step epic. Two test fixes (ec8406e, 28e01e0) went to pull request 36 with `git push`, not with `AP publish`. `AP design merge 9` merged the older `published_sha` (d9b54cf) with no warning. Pull request 37 brought the two commits into the epic later. In 2.2.0 `conductpush.py` compares the remote tip with `published_sha` for the conductor, but `design merge` by hand has no such check (`check_run` and `merge_locked` in `epicmerge.py`).
 
 ## Acceptance criteria
 

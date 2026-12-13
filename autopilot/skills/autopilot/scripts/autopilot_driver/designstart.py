@@ -129,6 +129,24 @@ def other_base(repo, wt, names):
             if mine.get(p) != epic.get(p) and epic.get(p) != working_blob(repo, p)]
 
 
+def finished(flow, design_file):
+    """True when `design start` of this epic ran to its end: flow.json has the epic branch with
+    this path, and no design-start journal is open. The conductor (Story 4) runs `design start`
+    again after a kill only when this is False; an open journal continues at its first open step.
+    """
+    info = require_flow(flow)
+    epic = info.get('epic') or {}
+    path = Path(design_file)
+    if path.is_absolute():  # the path in the repository, as `design_source` gives it
+        try:
+            path = path.resolve().relative_to(Path(info.get('repo') or '.').resolve())
+        except ValueError:
+            return False
+    if not epic.get('branch') or path.as_posix() != epic.get('path'):
+        return False
+    return not journal.open_ops(journal.ops_dir(flow=flow), 'design-start')
+
+
 def start_epic(flow, design_file, cwd=None):
     """`design start`: the integration branch epic/<slug> and its worktree, with the design.
 

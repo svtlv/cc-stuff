@@ -4,23 +4,27 @@ Take a task from description to a pull request, with you in the loop.
 autopilot drives the [ralphex](https://github.com/svtlv/ralphex) plan runner
 (the `ralphex.windows` build) and the
 [agrouter](https://github.com/svtlv/agrouter) model router from Claude Code
-or Codex. In version 2 the chat is an orchestrator: it starts worker
-subagents, relays their critical questions to you one at a time, keeps
-them alive and writes the final report. Workers do the work and never
-talk to you.
+or Codex. In version 2 a background driver, the conductor, does the work
+of a flow. The chat starts the flow and watches it. It shows you the
+critical questions one at a time, takes your change requests and writes the
+final report. It starts no subagent.
 
 ```
- task ─► triage: one story or an epic?
-           ├─ SIMPLE ─► one worker: plan ─► explain ─► implement? ─► run ─► publish ─┐
-           └─ COMPLEX ─► design worker: epic ─► design review ─► design start        │
-                           └─► story workers (parallel): plan ─► run ─► publish ─► merge
-                                 └─► final worker: one pull request into the base ───┤
-                                                                            report ◄─┘
+ task ─► chat: triage ─► AP flow kind ─► conductor (AP flow conduct, a background process)
+                                           ├─ SIMPLE ─► plan ─► explain ─► implement? ─► run ─► publish ─┐
+                                           └─ COMPLEX ─► design ─► design review ─► design start         │
+                                                 └─► stories (parallel): plan ─► run ─► publish ─► merge │
+                                                       └─► one pull request into the base ───────────────┤
+ you ◄──► chat ◄── AP flow next ◄── update lines · queue questions ◄──────────────────────────────────────┘
+ you ──► chat ──► AP change add ──► the conductor applies the change at the next safe point
 ```
-**Note:** triage picks the path. A SIMPLE flow is one plan and one pull
-request. A COMPLEX flow first writes an epic (a design document), then
-runs one plan per story, in parallel where the stories do not depend on
-each other.
+**Note:** the chat starts the flow with `AP flow start` and `AP flow kind`.
+Then it watches `AP flow next`, shows the update lines and the queue
+questions, and takes the change requests. The conductor does each step and
+keeps it on disk, so a lost chat or a killed conductor loses no work. Triage
+picks the path. A SIMPLE flow is one plan, run and publish. The publish opens a pull request when you choose it and a host tool is present. A COMPLEX
+flow first writes an epic (a design document), then runs one plan per
+story, in parallel where the stories do not depend on each other.
 
 The terms are the same in every skill, question, update line and report:
 
@@ -34,7 +38,7 @@ The terms are the same in every skill, question, update line and report:
 
 | Skill | Claude Code | Codex | What it does |
 |---|---|---|---|
-| Full run | `/autopilot:autopilot [task \| plan.md]` | `$autopilot` | The orchestrator: triage, then the SIMPLE or the COMPLEX path, then the report. A plan file skips triage and goes to a SIMPLE worker, which checks it first. Asks for a description when none is given. |
+| Full run | `/autopilot:autopilot [task \| plan.md]` | `$autopilot` | Starts the flow and watches it: triage, then the conductor runs the SIMPLE or the COMPLEX path, then the chat writes the report. A plan file skips triage and goes to a SIMPLE flow, whose conductor checks it first. Asks for a description when none is given. |
 | Epic | `/autopilot:autopilot-design [task \| --convert file]` | `$autopilot-design` | Writes an epic the way the runner's plan mode writes a plan: clarifying questions one at a time, a draft (accept, revise, edit, reject), then `docs/designs/<YYYYMMDD>-<slug>.md` with one story per future plan, checked with `design check`. `--convert` turns an svtlv design into an epic. |
 | Plan only | `/autopilot:autopilot-plan [task \| --redesign file]` | `$autopilot-plan` | Starts the runner's interactive planning and relays every question and draft (accept, revise, edit, reject). Ends with `docs/plans/<name>.md`. `--redesign` turns a design doc or an unsuitable plan into a runnable plan, leaving the original untouched. |
 | Run only | `/autopilot:autopilot-run <plan.md> [-- flags]` | `$autopilot-run` | Checks the plan against the runner's format (tasks, checkboxes, tests); an unsuitable one is redesigned with autopilot-plan first. Executes it, reports phase, task and current activity every few minutes, quotes every error and restarts failed attempts automatically. |
@@ -47,9 +51,54 @@ Flags after `--` go to the runner unchanged, for example
 `/autopilot:autopilot-run docs/plans/cache.md -- --tasks-only` (Codex:
 `$autopilot-run docs/plans/cache.md -- --tasks-only`). `-- --worktree`
 means a new worktree, which autopilot makes in `<parent>/workspaces/<repo>/<Summary>`.
-The plan and run skills also work as workers of the orchestrator: then
-they send their critical questions to the flow's question queue and post
-nothing to you.
+A plan or run session that belongs to a flow sends its critical questions
+to the flow's question queue and posts nothing to you. The conductor starts
+these sessions: you do not start them.
+
+## What Is New in 2.2.0
+
+Version 2.2.0 moves the work of a flow from subagents to the driver. The
+chat starts a flow, watches it and talks to you. A background process of
+the driver does each step. `AP` is the driver; see
+[Driver Commands](#driver-commands).
+
+| Change | What it does | Details |
+|---|---|---|
+| Driver runs the steps | The conductor (`AP flow conduct`) runs each step of an epic: the design, each plan, each run, the publish, the CI wait, the merge and the final pull request. It runs a SIMPLE flow up to the publish, and the flow ends there. If the publish makes a pull request, you merge it. The key `driver_steps` is on by default. | [The Conductor and Its Chat](#the-conductor-and-its-chat), [Driver Commands](#driver-commands) |
+| Decision model | At an event that needs a decision, the driver starts a short model session (`claude -p` or `codex exec`). `AP decide start`, `AP decide wait` and `AP decide show` are debug commands. | [Driver Commands](#driver-commands) |
+| Change requests | You can add a change request to a flow while its epic is designed or its stories plan or run. A SIMPLE flow takes changes while it plans and runs. `AP change add` records it. `AP change list` and `AP change show` show it. The conductor applies it to the draft, the plan or the run that it targets. The driver refuses a change when the run of the story is finished (`run-finished`, also during the publish, the CI wait and the merge) or when the story is merged (`story-merged`). A change for a failed or blocked story waits until you queue that story again (`AP design step <id> --flow <flow> --state queued`). If the conductor ends first, the change stays open. | [Driver Commands](#driver-commands) |
+| Ralphex design step | The plan runner writes the epic (`ralphex --design`) and reviews it (`--design-review`). `AP design create` and `AP design review` start these sessions. | [Skills](#skills), [Driver Commands](#driver-commands) |
+| Epic gate | An epic needs `ralphex.windows` v1.7.0-windows.7 or newer. With an older runner, `AP setup-check` shows the item `epic_runner` and the flow refuses an epic. SIMPLE flows are not affected. | [The Gate for New Work](#the-gate-for-new-work), [Requirements](#requirements) |
+| Design model | The new key `design_model` of `.ralphex/config` pins the model of the design sessions. Setup offers it. | [Setup](#setup) |
+| Routing of a decision model | When the repository has a router, agrouter routes each start of a decision model. A retry of the same job, brief and executor reuses an earlier route that agrouter gave. If the executor changed (for example from Claude to Codex), agrouter routes the retry again. A failed route is not reused: the retry asks agrouter again. Without a router, the model starts with the host default. When the route fails, the model starts with the host default. The chat gets one `⚠` line with a fixed reason. | [How It Works](#how-it-works) |
+| No story worker agent | The agent `autopilot:story-worker` is removed. No flow starts a subagent, and the line `WORKER NEEDED` is gone. A lost session or a dead conductor is a case for `flow recover` and the watchdog. | [The Conductor and Its Chat](#the-conductor-and-its-chat), [The Watchdog](#the-watchdog) |
+| Four fixes | A wrapped line of agent text no longer gives a false `⚠ failed` update. The reason of an agrouter warning stays in the update line. `AP extend` on a held prompt moves the timer of its queue question, and `AP next` does not call a held prompt `still needs input`. A missing `--text-file` gives an error line, not a traceback. | [How Questions Are Shown](#how-questions-are-shown) |
+
+**Note:** each row names one change and the part of this file that
+explains it. The 2.1.0 changes stay valid; they are in the next part.
+
+Invocation names for both hosts:
+
+| Host | Skills |
+|---|---|
+| Claude Code | `/autopilot:autopilot`, `/autopilot:autopilot-design`, `/autopilot:autopilot-setup` |
+| Codex | `$autopilot`, `$autopilot-design`, `$autopilot-setup` |
+
+The commands to install and to update are in [Install](#install). The
+other skills are in [Skills](#skills).
+
+### Upgrade Notes
+
+1. The chat contract changed. The chat starts a flow, watches
+   `AP flow next`, shows the queue questions and takes the change
+   requests. It starts no subagent.
+2. End each active flow before the upgrade. A flow that 2.1.0 started has
+   no `conductor.json`, so no conductor continues it and no chat restarts it.
+   The backlog item `20261212-autopilot-adopt-a-flow-from-2-1-0.md` asks
+   for a path that adopts such a flow.
+3. An epic needs `ralphex.windows` v1.7.0-windows.7 or newer. Run
+   `/autopilot:autopilot-setup` (Codex: `$autopilot-setup`) to upgrade the
+   runner. Setup also offers the new key `design_model`.
 
 ## What Is New in 2.1.0
 
@@ -68,38 +117,42 @@ sleep and a change of account. It adds no config key. The config stays
 | Visible questions | Each timed question is plain text, with a push notice. `AP question shown` prints it. No dialog blocks the chat. | [How Questions Are Shown](#how-questions-are-shown) |
 | Clear setup | `AP setup-check` checks the setup by use. `AP notifications` sets up the ralphex notices. `AP config-changes` asks about each changed setting one time. | [Setup](#setup), [The Gate for New Work](#the-gate-for-new-work) |
 | Network wait | After a sleep, a run, a CI wait and the chat wait for the network and go on by themselves. | [Sleep and Network Loss](#sleep-and-network-loss) |
-| Safety deadline | A runner prompt that no worker puts into the queue gets a deadline of 3 times the `runtime` time. | [The Orchestrator and Its Workers](#the-orchestrator-and-its-workers) |
+| Safety deadline | A runner prompt that no worker puts into the queue gets a deadline of 3 times the `runtime` time. | [The Conductor and Its Chat](#the-conductor-and-its-chat) |
 
 **Note:** each row names one change and the part of this file that
 explains it. All commands are in [Driver Commands](#driver-commands).
 To update from version 2.0.0, see [Install](#install).
 
-## The Orchestrator and Its Workers
+## The Conductor and Its Chat
 
 ```
- you ◄──► orchestrator (main chat) ◄── AP flow next ◄── driver state: <state>/flows/<flow>/
-                │ starts, watches, restarts                         ▲
-                ▼                                                   │ question add · design step · backlog add
-          worker subagents ── AP plan | run | publish | design ... ─┘
+ you ◄──► chat ◄── AP flow next ◄── driver state: <state>/flows/<flow>/
+            │ starts the flow · shows questions · AP change add         ▲
+            ▼                                                           │ question add · conductor.json · flow.json
+      conductor (AP flow conduct) ── ralphex sessions · decision models · publish · merge
+            ▲
+            └── the watchdog starts a dead conductor again
 ```
-**Note:** the orchestrator only watches the flow and relays questions.
-Workers run the driver commands. The driver keeps the flow state, the
-question queue and the story states on disk, so a lost worker or a lost
-chat can continue.
+**Note:** the chat only watches the flow and relays questions. The conductor
+runs each step and keeps it in `conductor.json`. The driver keeps the flow
+state, the question queue and the story states on disk, so a killed conductor
+or a lost chat loses no work.
 
 | Situation | Behavior |
 |---|---|
 | A new task | The flow starts in triage. The first question is "One story or an epic?" with a recommendation: an epic when the task has two or more parts that can ship alone, needs an architecture decision first, or is too large for one plan of about ten tasks. 15 minutes without a reply takes the recommendation. |
-| Several workers ask at once | Every critical question goes into the flow's question queue. You see one question at a time, oldest first. Only the question on screen has a timer, and it starts when the chat shows it, so no queued question expires unseen. A runner prompt that no worker puts into the queue gets a safety deadline of 3 times the `runtime` time (30 minutes by default). Then the driver takes the recommendation or a safe fallback, and the report lists it. Free text without a recommendation stays open. `runtime = never` turns this off. |
-| SIMPLE path | One worker at a time plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and opens the pull request. With `decide = 0` it skips the explanation and the question. |
-| COMPLEX path | The design worker asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
+| Several parts ask at once | Every critical question goes into the flow's question queue. You see one question at a time, oldest first. Only the question on screen has a timer, and it starts when the chat shows it, so no queued question expires unseen. A runner prompt that no queue question holds gets a safety deadline of 3 times the `runtime` time (30 minutes by default). Then the driver takes the recommendation or a safe fallback, and the report lists it. Free text without a recommendation stays open. `runtime = never` turns this off. |
+| SIMPLE path | The conductor plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and publishes it: a pull request, a push only or nothing, as you choose. With `decide = 0` it skips the explanation and the question. |
+| COMPLEX path | The design session asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and the conductor asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
 | A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. Then it removes the story worktree and branches. The final pull request from `epic/<slug>` into the base branch is the review gate. |
-| A merge conflict | The story and every story that needs it become `blocked`. Its worker merges `epic/<slug>` into the story branch, resolves the conflict and publishes again; when it cannot, you get a `recovery` question. |
-| A worker would wait | A worker ends after it starts a plan, a run or a CI wait. The driver waits with no model call and keeps the lease of the worker. When the wait is over, the chat starts a new worker with a short brief. A story is merged after its pull request checks pass, or when it has none. |
-| A worker is lost | Every worker holds a lease. The chat runs `AP flow recover`, which gives one action and a brief for each lost part. The chat sends the brief to the worker, or starts a new one with it. A live runner session continues, a lost or stopped one resumes, and a finished stage is not repeated. After 3 restarts of one story, you choose: retry, skip the story or stop the flow. |
+| A decision is needed | The events are a failed run, a question of the plan runner, failed checks, a merge conflict and a change request. For each one, the driver starts a decision model (two exceptions: a change request for a story that has not started goes into the planning input, and a change request for an open design or plan draft that the user was not asked about goes to that session as the answer `revise`; neither starts a decision model): a short `claude -p` or `codex exec` session. agrouter routes each start when the repository has a router (a retry may reuse an earlier route). It is not a subagent. A question that it cannot settle comes to you through the queue. |
+| A merge conflict | The story and every story that needs it become `blocked`. A decision model (`merge-conflict`) merges `epic/<slug>` into the story branch and resolves the conflict. The conductor publishes and merges again. When the model cannot, you get a question with the options `Stop the flow` and `Try again`. |
+| The conductor waits | The conductor waits for its sessions, its questions and the CI checks of a pull request with no model call. A story is merged after its pull request checks pass. It is also merged with no CI wait (the flow log says why) when it has no pull request, when the driver cannot read the URL of the pull request, when its host is not GitHub or GitLab, or when `gh` or `glab` is missing. A valid pull request whose host shows no check after 5 minutes is merged too. |
+| The conductor is lost | The watchdog starts it again, and it continues at the step of `conductor.json`. A live runner session continues, a lost one resumes, and a finished stage is not repeated. A run that you stopped with `AP stop` stays stopped: the conductor asks you, and you run `AP resume`. After 3 starts with no progress, the watchdog gives up and the chat tells you. Then read `conductor.log`, fix the cause and run `AP flow conduct --flow <flow>`. |
+| A session is lost | `flow next` reports it. The chat runs `AP flow recover`, which gives one action for each part that the chat must run, such as `AP resume <session>` for a lost decision model. A part that its conductor runs gets no item. |
 | The chat is lost | A new chat finds the flow with `AP flow list --active` and continues with `AP flow next`. The open question comes back with its old deadline. |
-| No subagents in the host | Inline mode: the chat takes both roles with the same commands, one story at a time, and never blocks on its own question. |
+| The host has no background command | The chat runs `AP flow next --timeout 60` in short chunks in the foreground and never blocks on a question. The conductor does the work as in every host. |
 | "Stop" | `AP flow stop` cancels the open questions, stops every runner of the flow and refuses new launches. "Stop after the current task" lets each runner reach its task boundary first: the commit of the task. |
 
 ```
@@ -221,17 +274,17 @@ agent ──► autopilot.py plan|run ──► detached supervisor ──► ru
 ```
 **Note:** planning and the run both go through this path, so agrouter
 picks the model for plan creation as well as for tasks and reviews (unless
-`plan_model` pins it). The supervisor keeps the runner alive between agent turns. The
+`plan_model` pins it; `design_model` pins the design sessions). The supervisor keeps the runner alive between agent turns. The
 agent keeps one `next` in flight (it returns on milestones: a task starts or
 finishes, with the model agrouter picked, a review, a commit, a router
 fallback, a problem, or a runner prompt it has not shown yet) and replies
 with `answer`. Each milestone is one fixed chat line; nothing is posted on a
 timer. `next` prints a few lines of plain text and returns only on news, so
-a waiting chat costs no tokens. In a flow, a worker reads its session with
-`next --worker`, hands off the wait and ends. The orchestrator watches the
-whole flow with `flow next`, which gives the update lines of every session
-tagged with the story (`[Story 3: UserService · run]`), the head question,
-story state changes and lost workers. Routine lines (tasks, review rounds,
+a waiting chat costs no tokens. In a flow, the conductor starts the sessions
+and reads them itself. The chat watches the whole flow with `flow next`,
+which gives the update lines of every session tagged with the story
+(`[Story 3: UserService · run]`), the head question, story state changes
+and lost sessions. Routine lines (tasks, review rounds,
 commits) come together: with the next important event, or after 30 minutes.
 
 | Situation | Behavior |
@@ -250,8 +303,7 @@ commits) come together: with the next important event, or after 30 minutes.
 | Where the implementation runs | Autopilot checks the checkout first. When you planned on the default branch, it recommends a new worktree in the shared workspaces folder (`~/Projects/workspaces/<repo>/<Summary>`, named after the plan title; an existing worktree for the branch is reused, whatever tool made it), so your checkout never switches branch and stays free for more planning. The plan, the repository configs and every file changed during the flow move there in one commit, and your checkout gets those files back as committed. Files you changed before the flow stay in your checkout. The runner folders `.ralphex/progress/` and `.ralphex/worktrees/` never move. When you are already in a worktree or on a feature branch, it recommends staying there, because ralphex makes worktrees only from the default branch. No reply in 60 minutes means the recommended place; `decide = 0` takes it at once. A plans folder in `.gitignore` stops the run with a message: plans are committed with the run. |
 | Implement without asking | Set `decide = 0` (also `0s`, `now`) under `[timeouts]`, or choose "Implement without asking" in setup. The run starts right after the plan review, in the recommended place. The chat posts one line, `⏩ Implement <story or plan> → implement in <place> (decide = 0)`, and the report lists it with the decisions made without you. `autopilot-run` then asks no start question. The design-review question of an epic stays. The default asks. |
 | Which model runs each step | Every task and review line names the model, the effort and who chose them: agrouter, a config key (for example `review_model = :high in .ralphex/config`), a run flag, or the CLI default. The model and effort come from agrouter's log (`.agrouter/logs/agrouter.log`) for every step; ralphex's output is only a fallback. agrouter v1.0.0 or newer says who set each field, and autopilot uses that before the config. The final report has the same data per step. |
-| Which model runs each subagent | The orchestrator runs `AP route-agent` before each worker start. agrouter picks the model for the worker task, and the Agent tool gets it as the alias `sonnet`, `opus`, `haiku` or `fable`. If agrouter or the key is missing, the worker uses the host default. A repository with "No router" gets the host default too, with no agrouter call. The final report shows the routed model of each subagent. |
-| How long a story worker keeps its prompt cache | In Claude Code, each story worker starts as the plugin agent `autopilot:story-worker`, so its prompt cache lasts 1 hour in place of 5 minutes. A `subagentPromptCacheTtl` setting of your own wins. Other workers, Codex and other hosts keep their defaults. |
+| Which model runs a decision model | Each start of a decision model (a failed run, a question of the plan runner, a change request) asks agrouter, with one exception: a retry with the same job, brief and executor reuses an earlier answer that agrouter gave, with no new call. agrouter rates a brief that the driver builds from the real work: the event, the story section of the epic, the stage, what is done and your change requests. A failed route is never reused. If the route fails, the model starts with the host default and you get one `⚠` line with a fixed reason (`timeout`, `error`, `no-decision`, `config` or `secret`). The driver finds a secret in the brief before it calls agrouter: it sends nothing and gives the reason `secret`. A repository with "No router" gets the host default with no call and no line. The final report lists the model, the effort and the source (`agrouter`, `default` or `rule`) of each start. |
 | A review round is retried | ralphex.windows v1.7.0-windows.5 or newer keeps one session per review round. After a rate-limit wait, a transient API error or a session timeout, the round continues that session and does not repeat its research. This works for `claude`, `agrouter exec claude` and plain `codex`. A Codex review through the router wrapper needs v1.7.0-windows.6, and so does a restarted ralphex ("The Session Resume" below). Setup shows which applies to your repository. |
 | Branch, folder and pull request names | Autopilot follows a convention and never asks for a ticket. The branch is `{type}/{slug}`: `feature/user-service`, or `bugfix/login-timeout` when the plan names a fix. The pull request title is the plan title, for example `Add the user service`. The convention is fixed. To use one specific name for a run, say it in the chat. Autopilot shows the names in the decide question. |
 | A long step | Every 30 minutes without news, a step gets a "still running" line with the time since the last output and since the agent last wrote its transcript. A run is stalled only when both are old. |
@@ -274,21 +326,22 @@ commits) come together: with the next important event, or after 30 minutes.
 In hosts that notify on background commands (Claude Code) the monitor runs
 in the background, so you can keep chatting during a run; elsewhere it runs
 in the foreground with commentary updates (see the table under Install).
-When the host supports subagents, the workers are subagents; without them
-the chat works inline, one story at a time, with the same commands.
+The conductor does the work in each host, so a host with no subagents needs
+no other path.
 
 ### After a Kill
 
 The state on disk survives a kill (a reboot, a power loss, a closed
-terminal). The chat or a worker that comes back continues from it:
+terminal). A new chat or the watchdog continues from it:
 
 ```
 kill ─► work of a flow? ─ yes ─► AP flow recover --flow <flow> ─► one action for each lost part
                         └ no ──► a lost session: AP resume <session>
                                  a stopped command: the same command again
 ```
-**Note:** `flow recover` only reads the state. It finds each lost worker,
-session and command, and says what continues it.
+**Note:** `flow recover` only reads the state. It finds each lost session,
+conductor and command, and says what continues it. The watchdog starts a lost
+conductor again.
 
 A session is lost when its supervisor is dead but the session did not end.
 `AP resume` then also restores the state of the lost supervisor:
@@ -409,17 +462,17 @@ The chat arms its own wake-up too. `AP flow next` prints the exact
 its host (Claude Code: `CronCreate`). In Codex and in other hosts with no such
 tool, the watchdog line above wakes the chat. At that time the chat runs
 `AP flow wake --flow <flow> --fire`. It checks the account and the quota. It
-then records the new reset or prints what to continue: the chat sends the
-brief to each lost worker (Claude Code) or starts a new one. For a reset more
-than 6 hours away, the chat asks you first.
+then records the new reset or prints the plan of `flow recover`, and the chat
+does each item of it. The conductor goes on by itself. For a reset more than
+6 hours away, the chat asks you first.
 
 For the other wake lines, see "Sleep and Network Loss" below and "Waking the
 Chat" in [control.md](skills/autopilot/references/control.md).
 
 ### Sleep and Network Loss
 
-After a sleep of the laptop, the network can be off for a time. A run, a worker
-or the chat can then end with a network error. Autopilot waits for the network
+After a sleep of the laptop, the network can be off for a time. A run, the
+conductor or the chat can then end with a network error. Autopilot waits for the network
 and goes on by itself, with no model call and no setting.
 
 ```
@@ -433,7 +486,7 @@ network off ─┬─► the run ─────► the supervisor waits ─► 
 |---|---|
 | A run cannot reach Claude or Codex | It waits and tries again: after 30 seconds, then with pauses of up to 5 minutes. You get one line at the start and one when the work goes on. After 24 hours with no progress the run is `failed`: `AP resume <session>` continues it. |
 | The CI checks of a pull request cannot be read | The lookup goes on when the network is back. |
-| A worker ends with a network error | The chat checks what is done and continues the worker. |
+| The conductor cannot reach the network | A later pass tries the step again. The watchdog starts a dead conductor again. |
 | The chat ends, and nothing of the flow runs (the idle wake-up) | After 10 minutes the watchdog sends a wake line, then 3 more, 30 minutes apart. The time while the machine sleeps does not count, and the network must be on. The cause does not matter: a lost network, an API error or a closed window. |
 | The flow gets no idle wake-up | It is stopped, `done` or reported, it had no activity for 24 hours, or it waits for you or for a usage limit. |
 
@@ -501,7 +554,8 @@ refuses any other reply to a choice and prints the form again.
 | No reply by the deadline | The recommended answer is taken and the closed line shows it. |
 | The chat was idle | A typed wake line (or a desktop notice) wakes it at the reminder time and at the deadline. |
 | The chat got a question but did not show it | `flow next` gives it again with the mark `NOT SHOWN`. The chat shows it, and the timer starts then. |
-| A worker waits for your answer | `waiting for you: <qid>` in the flow line and on its update lines. |
+| No chat watches the flow | The conductor starts the timer of the head question and sends a desktop notice. At the deadline the flow takes the recommended answer. A question with no recommendation waits for you. A chat that comes later shows the question with the time that is left. |
+| A session or the conductor waits for your answer | `waiting for you: <qid>` in the flow line and on its update lines. |
 | An agent answers a critical question you never saw | The driver warns and writes the reason in the decision log. |
 
 An update line or a flow event never replaces a question: while one is
@@ -550,21 +604,24 @@ every flag.
 |---|---|
 | `flow start`, `flow kind`, `flow status`, `flow list`, `flow stop` | Start a flow (in triage without `--kind`), record the triage result, show the state for a new chat, find the flows of a repository, stop a whole flow |
 | `flow publish-choice` | Record that the user wants a push only, no push or a draft pull request; `publish` applies it, also after a kill |
-| `flow claim`, `flow release` | Record a worker and its stage before any runner starts; a new claim after a lost worker counts a restart |
-| `flow next` | The orchestrator's watch call for the whole flow |
-| `flow handoff` | A worker ends, and the driver waits for its session, its question or the checks of its pull request |
+| `flow conduct` | The conductor of a flow: it runs each step of an epic and of a SIMPLE flow, and holds its own claim `driver`. `flow kind` and `flow start --kind` start it in the background, and the watchdog starts it again after a kill. Run it by hand only when `flow recover` says so |
+| `flow next` | The chat's watch call for the whole flow |
+| `flow claim`, `flow release` | Legacy: record the claim of a chat worker, and end it. No flow needs them: the conductor holds its own claim `driver` and releases it itself. The backlog item `20261211-autopilot-remove-the-worker-path-code.md` removes them |
+| `flow handoff` | Legacy: store a wait record on the claim of a chat worker. No flow needs it: the conductor waits for its sessions, its questions and the CI checks itself. The backlog item `20261211-autopilot-remove-the-worker-path-code.md` removes it |
 | `flow wake` | Record when the chat of a limited flow must wake (`--at`), or fire that wake-up: account check, quota probe, then the new reset or the `flow recover` plan (`--fire`) |
 | `flow cleanup` | Remove the run worktree and branches of a SIMPLE flow after the merge of its pull request |
 | `flow done` | Make a flow `done` by hand, for example one that ended with no publish |
 | `mark-reported --flow` | The final report is written: the hooks ask for it no more |
 | `flow rebuild` | Bring a lost flow back: from the state mirror, else an epic flow from its Git branches |
-| `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue`, `new-worker` or `blocked`) and a brief for each lost part. It changes nothing |
+| `flow recover` | What continues a flow after a kill: one action (`finish-op`, `watch`, `resume`, `continue` or `blocked`; `new-worker` only for a flow with no conductor record) and a brief for each lost part. A part that its conductor runs gets no item. It changes nothing |
 | `resume` | Start a stopped, failed or lost session again, a run or a plan session |
 | `watchdog status`, `watchdog stop` | Show the watchdog that resumes lost sessions, or end it and remove its user job |
 | `question add`, `shown`, `answer`, `wait`, `extend`, `list` | The question queue of a flow: one question at a time, with a timer that starts when the question is shown. `shown` prints the text to show (`--notify` sends a notice, `--nudge` wakes an idle chat); `answer --reply` reads your free reply |
 | `notify` | Send a desktop notification (`sent`, `no-tool` or `failed`; exit code 0 only when sent) |
 | `probe account-resume` | A manual check that a session resumes under another account folder. It makes two model calls |
-| `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
+| `change add`, `change list`, `change show` | Record a change request for one story or for each story that is not merged, list the requests of a flow, show one request with its text. The conductor applies each request at the next safe point, or refuses it with a reason (for example `run-finished`). A change stays `recorded` (open) when the conductor ends first, for example for a failed or blocked story; `change show` gives the state |
+| `decide start`, `decide wait`, `decide show` | Debug commands of the decision model: start one for an event of a flow, wait for its end, show its record. The driver starts the decision models of a flow itself |
+| `design create`, `design review`, `design check`, `design start`, `design worktree`, `design step`, `design merge`, `design publish` | Start the runner's design creation of a task or its review of an epic file, check an epic, make `epic/<slug>`, reserve a story and its worktree, change a story state, merge a finished story, open the final pull request and move the finished epic to `docs/designs/completed/` |
 | `layout [--create]` | Show the docs folders, or make the missing ones |
 | `tools`, `classifier`, `notifications`, `setup-check`, `config-changes` | The file work and the checks of [Setup](#setup): check the tools, write the classifier lines, set up ralphex notifications, check the setup by use, and handle the changed settings of a new version. They print no secret |
 | `backlog add`, `backlog list` | Write a backlog item, list the items |
@@ -589,17 +646,18 @@ it. See "Which Account Is Limited" in
 | `templates`, `configfile`, `docsconfig`, `updates`, `capabilities`, `doctor` | setup: config templates, atomic writes of config files, routing docs and the wrapper (`set-docs`, `upgrade-wrapper`), tool versions, host capabilities, `doctor` |
 | `setupcli`, `userconfig`, `classifier`, `notify`, `findcli`, `toolcheck`, `tools`, `gate`, `setupcheck`, `routecheck` | the setup commands: the global configs, the classifier key lines, ralphex notifications, the runner lookup, the tool checks, the gate for new work, the final check and its paid router decision |
 | `templaterecord`, `configvalid`, `configchanges`, `configwrite` | the questions after a new version: the record of the config templates, the validity check, the open changes and the write of one change |
-| `plancheck`, `sessions`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `readiness`, `control`, `resumematch` | plans and runs: `check-plan`, session start, `run` (`--step`, `--new-worktree`), branch and worktree names, changed files, remote URLs and hosts, push and pull request, the reasons for a draft, stop and resume, the checks of the session resume |
+| `plancheck`, `sessions`, `launchlog`, `designsession`, `plancmd`, `runcmd`, `place`, `uncommitted`, `worktree`, `remotes`, `publish`, `readiness`, `control`, `resumematch` | plans and runs: `check-plan`, session start and its log lines, `plan` (`--step`) and `plan-review`, `run` (`--step`, `--new-worktree`), design sessions, branch and worktree names, changed files, remote URLs and hosts, push and pull request, the reasons for a draft, stop and resume, the checks of the session resume |
 | `events`, `watch`, `answers`, `delivery`, `wake`, `hooks`, `report`, `routerlog` | watching: update lines, `next`, answers, the delivery of a queue answer, wake lines, hooks, the final report, agrouter log lines per session |
-| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `flowdone`, `recover`, `recoverbrief`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `designmove`, `cleanup`, `rebuild`, `gitlock`, `routing` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the end of a flow, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the move of a finished epic, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a worker |
+| `layout`, `backlog`, `design`, `flows`, `flowcmd`, `flowwatch`, `flowtext`, `flowdone`, `recover`, `recoverchat`, `recoverbrief`, `recovertext`, `questions`, `steps`, `designstart`, `epicmerge`, `designmove`, `cleanup`, `rebuild`, `gitlock`, `routing`, `conductrec`, `conductrules`, `conductlease`, `epicexplain`, `conductprompt`, `conductstory`, `conductend`, `conductasks`, `conductci`, `conductpr`, `conductpush`, `conductfix`, `conductfail`, `conductheal`, `conductlaunch`, `conductor`, `conductsimple`, `simpledecide`, `simplestory`, `simpleexplain`, `changes`, `changecli`, `changeapply`, `changerun`, `changeresume`, `changecheck` | version 2: docs layout, backlog items, epics, flow state, flow commands, `flow next`, the end of a flow, `flow recover`, the question queue, stories in Git, `design start`, `design merge`, the move of a finished epic, the clean-up of merged work, `flow rebuild`, the Git locks of a flow, the model of a decision model start, the record of the conductor that runs the design step, the rules of the user for the conductor, the claim and the leases of the conductor, the explanation of an epic for its design-review question, the prompts of the design session and of a story plan session that the conductor handles, the story stages of the conductor (worktree, plan, run), the end stages and the end rule of the stories, the CI wait of a story, the text of the epic pull request, the fix cycle of failed checks and of a merge conflict, the failed runs of the story stages, the repairs of the story stages after a kill, the detached start of the conductor, the conductor process (`flow conduct`), its passes over a SIMPLE flow, the implement question of that flow and its answers, the virtual story of that flow, its texts for the user (the plan explanation, the decide question, the pull request body), the record of the change requests, the commands `change add`, `change list` and `change show`, the router that gives each open change its path, the batch that stops a run and puts its changes into the plan, the resume of that run, the checks of the revised plan |
 | `account`, `chataccount`, `quota`, `quotadisk` | the account record of a session, a limit episode and the chat of a flow, and `quota-probe` (see "Which Account Is Limited" in [limits.md](skills/autopilot/references/limits.md)) |
 | `acctswitch`, `switchreport`, `sessioncarry` | the account switch: move the sessions to the new account of the chat, the `ACCOUNT CHANGED` text, and the copy of the conversation files in `resume` |
 | `hostenv`, `jobs`, `sleepguard`, `probe`, `proberesume`, `probeaccount` | the supervisor outside the chat: the clean environment, the user job and its fallback, the sleep assertion, and the checks `probe host-lifetime`, `probe codex-resume` and `probe account-resume` |
-| `guard`, `watchdog`, `watchdogjob` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system |
+| `guard`, `watchdog`, `watchdogjob`, `conductwatch` | the watchdog: the guard record and the progress of a session, the checks and restarts, the user job on each system, the restart of a lost conductor |
 | `wakeplan`, `wakecmd`, `waitcli`, `idlewake` | the wake-up at a limit reset: the wake record of a flow, `flow wake` and its parser; the wake-up of an idle flow |
 | `grouped`, `handoff`, `ciwait`, `loginwait`, `netwait` | less model use and the waits: held updates, the handoff of a wait, the CI checks, the login status and its question, the network error of a CLI and the network check |
-| `qshow`, `qnudge`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, the workers that wait for you |
-| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login), `network` (the wait for a lost network) |
+| `decide`, `decideroute`, `decidebrief`, `decidecheck`, `decidejob`, `decidelaunch`, `decidecli` | the decision model: the start, the brief that routes a start (`decidebrief`), the route of each start (`decideroute`), the retry and the driver question, the checks of each outcome against the real state, the event table, the limits, the job file and its secret check, the strict reader of the result file; the launch and resume rules of a session of kind `decide`; the debug commands `decide start`, `decide wait` and `decide show` |
+| `qshow`, `qnudge`, `qextend`, `waiting` | showing a question: the plain-text form and the reply reader, the notification and the nudge process, `extend` of a held prompt, the sessions that wait for you |
+| `supervisor/` | the detached supervisor: `core`, `scan`, `limits`, `prompts`, `progress`, `attention`, `survive`, `restore` (the state of a lost supervisor), `login` (the pause on an expired login), `network` (the wait for a lost network), `decision` (the one attempt of a decision model) |
 | `cli` | the argparse parser and `main` |
 
 The full module table and the import order are in "Code Layout" in
@@ -715,7 +773,7 @@ required item:
 ```
 new work ─► required items ready? ─ yes ─► offer the optional items ─► start
                       └─ no ──► setup ─► your steps ─► "done" ─► check again
-existing flow, resume, runner restart, story worker, recovery ─► no gate
+existing flow, resume, runner restart, conductor, recovery ─► no gate
 ```
 **Note:** only new work waits. Work that exists already never waits.
 
@@ -723,9 +781,10 @@ existing flow, resume, runner restart, story worker, recovery ─► no gate
 |---|---|
 | `ralphex.windows`, Git, Python, a usable agent with a login; `agrouter` and the classifier key (not with "No router"); the repository configs; the repository tools; a Git login with no prompt (with a remote); a removed or not valid setting; a notification setting that stops ralphex | Waits, with no time limit |
 | A newer version, a push right, `gh` or `glab`, the second review model, notifications that are off, a new setting | Offered; you can skip it |
+| `epic_runner`: a `ralphex.windows` older than v1.7.0-windows.7, which cannot write an epic | Refuses only an epic (`flow kind <flow> complex`, `flow start --kind complex`), with the upgrade fix, and waits with no time limit. A SIMPLE flow and `AP plan` never wait for it. `setup-check` lists it with `needed_for: "epic"`, and `doctor --json` lists it in `setup_gate.epic` |
 
 The driver also refuses to start new work (`flow start`, or `plan`,
-`plan-review` or `run` with no existing flow) while a quick local item is
+`plan-review`, `design create`, `design review` or `run` with no existing flow) while a quick local item is
 open, and names the fix. A repository with a missing repository config now
 waits for setup, also when its runs worked without it. A newer
 `ralphex.windows` or `agrouter` release gets an offer to upgrade (setup
@@ -766,7 +825,7 @@ as it was.
 | Need | For |
 |---|---|
 | Python 3.9+, git | the driver |
-| `ralphex.windows` or `ralphex` (v1.7.0-windows.6+ recommended) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart |
+| `ralphex.windows` or `ralphex` (v1.7.0-windows.6 or newer recommended; an epic needs v1.7.0-windows.7 or newer) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart, v1.7.0-windows.7 the design step that an epic needs (an older runner refuses an epic) |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
 | [code-explainer](../code-explainer/) (optional) | the style of each report (`explain-summarize`): a short summary with links, then an explanation with diagrams. The reports are the explanation of an epic or a plan, the final report, a setup, failure, recovery, limit, plan check or review report, and "what did it build?". A compact built-in report with the same layout is used without it. The pull request description uses its `summarize` |

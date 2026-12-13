@@ -28,7 +28,9 @@ from .place import plan_branch
 GUARD_FILE = 'guard.json'
 # the lock of a session that a stop, a watchdog restart or an account switch holds
 MOVE_LOCK = 'move.lock'
-WATCHDOG = 'watchdog'  # `restart_by` of a session that the watchdog started
+# `restart_by` of a session that no command of the user started: the watchdog, or the conductor
+# after a batch of change requests (`changeresume`). `AP stop` of the old session follows it
+WATCHDOG, CHANGES = 'watchdog', 'changes'
 BUSY = 75  # EX_TEMPFAIL, the exit code of `resume --by watchdog`: try again at the next check
 
 

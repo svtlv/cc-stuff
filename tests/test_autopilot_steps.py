@@ -23,8 +23,9 @@ from test_autopilot import fake_ssh, python_tool  # noqa: E402
 from test_autopilot_design import COMPLETE  # noqa: E402
 from test_autopilot_flows import DESIGN, FlowRepo, git  # noqa: E402
 from autopilot_driver import (  # noqa: E402
-    account, backlog, cleanup, cli, common, control, designstart, epicmerge, flowcmd, flows, publish, remotes,
-    questions, runcmd, sessions, steps, worktree)
+    account, backlog, changes, cleanup, cli, common, control, designstart, epicmerge, flowcmd,
+    flowdone, flows, netwait, plancmd, publish, remotes, questions, runcmd, sessions, steps,
+    worktree)
 
 # a complete design with two parallel stories and one that needs both
 SMALL = re.sub(r'### Story 1 .*?(?=## 5\.)', '''### Story 1 — Crawler catalog
@@ -971,6 +972,202 @@ class RunAndResume(EpicRepo):
             runcmd.cmd_run(self.run_args(flow))
         self.assertIn('run story 1 from its worktree', out.getvalue())
 
+    def test_start_run_prints_nothing_and_gives_the_result_of_run_step(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        (wt / 'docs/plans/20261201-catalog.md').write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = {}
+
+        def start_session(*args, **kwargs):  # registers the session as launch_reserved does
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched[kwargs['sid']] = args
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()) as out:
+            result = runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            again = runcmd.start_run(flow, 'Story 1', 'docs/plans/20261201-catalog.md')
+        self.assertEqual(out.getvalue(), '')
+        self.assertEqual((result['step'], again['step']), ('1', '1'))
+        self.assertEqual(list(launched), [result['session']])  # the journal: no second runner
+        self.assertEqual(again['session'], result['session'])
+        self.assertTrue(again['resumed'])
+        args = launched[result['session']]
+        self.assertEqual((args[0], args[1], args[3]), ('run', 'docs/plans/20261201-catalog.md', 5))
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', result['session']))
+
+    def test_start_run_finishes_an_open_journal_after_the_run_archived_its_plan(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        plan = wt / 'docs/plans/20261201-catalog.md'
+        plan.write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = []
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched.append(kwargs['sid'])
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            plan.unlink()  # the run finished and archived its plan
+            result = runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            with self.assertRaises(SystemExit):  # no journal and no plan: still refused
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        self.assertEqual(launched, [result['session']])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', result['session']))
+
+    def test_a_recovered_mark_keeps_the_session_that_a_resume_recorded_while_planning(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        (wt / 'docs/plans/20261201-catalog.md').write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+        launched = []
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            launched.append(kwargs['sid'])
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+            # AP resume of the run: the story is still `planning` and points to the new session
+            flows.set_step(flow, '1', 'planning', session='run-new')
+            chain = {launched[0]: {}, 'run-new': {'restore_from': launched[0]}}
+            with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+                runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step['state'], step['session']), ('running', 'run-new'))
+
+    def test_a_story_that_a_resume_moved_to_a_newer_session_counts_as_marked_running(self):
+        flow, _ = self.start()
+        steps.open_step(flow, '1')
+        flows.set_step(flow, '1', 'running', plan='docs/plans/x.md', session='run-new')
+        chain = {'run-old': {}, 'run-new': {'restore_from': 'run-old'}, 'run-other': {}}
+        with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+            self.assertEqual(runcmd.story_running(flow, '1', 'run-old'), {'state': 'running'})
+            self.assertIsNone(runcmd.story_running(flow, '1', 'run-other'))
+
+    def test_run_step_finishes_an_open_journal_after_the_run_archived_its_plan(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        (wt / 'docs/plans').mkdir(parents=True)
+        plan = wt / 'docs/plans/20261201-catalog.md'
+        plan.write_text(PLAN, encoding='utf-8')
+        self.in_folder(wt)
+
+        def start_session(*args, **kwargs):
+            sdir = self.state / 'sessions' / kwargs['sid']
+            common.write_json(sdir / 'session.json', {
+                'flow': flow, 'kind': 'run', 'argv': ['ralphex'], 'op_id': args[5]['op_id']})
+            common.write_json(sdir / 'state.json', {'status': 'running', 'pid': os.getpid()})
+            return {'session': kwargs['sid'], 'flow': flow, 'state_dir': str(sdir)}
+
+        cli = argparse.Namespace(
+            flow=flow, step='1', plan='docs/plans/20261201-catalog.md', force=False,
+            max_restarts=5, cli_args=[], branch=None, new_worktree=False, worktree_path=None)
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session', start_session), \
+                redirect_stdout(io.StringIO()):
+            with unittest.mock.patch.object(runcmd, 'set_step', side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):  # a kill before mark-running
+                runcmd.cmd_run(cli)
+            plan.unlink()  # the run finished and archived its plan
+            runcmd.cmd_run(cli)  # the CLI finishes the journal, as start_run does
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual(step['state'], 'running')
+
+    def test_a_run_of_another_flow_is_never_adopted_by_its_operation_id(self):
+        run = self.state / 'sessions' / 'run-of-a'
+        common.write_json(run / 'session.json', {
+            'flow': 'flow-a', 'kind': 'run', 'argv': ['ralphex'], 'op_id': 'op-1'})
+        common.write_json(run / 'state.json', {'status': 'running', 'pid': os.getpid()})
+        self.assertIsNone(runcmd.op_session('op-1', True, flow='flow-b'))
+        self.assertEqual(runcmd.op_session('op-1', True, flow='flow-a')['session'], 'run-of-a')
+
+    def test_the_session_of_mark_running_is_chosen_inside_the_flow_lock(self):
+        flow, _ = self.start()
+        steps.open_step(flow, '1')
+        chain = {'run-old': {}, 'run-new': {'restore_from': 'run-old'}}
+        with unittest.mock.patch.object(runcmd.guard, 'session_metas', return_value=chain):
+            pick = runcmd.resumed_run('run-old')
+            self.assertEqual(pick({'session': 'run-new'}), 'run-new')  # the newest value wins
+            self.assertEqual(pick({'session': 'run-other'}), 'run-old')
+            self.assertEqual(pick({}), 'run-old')
+            flows.set_step(flow, '1', 'planning', session='run-old')
+            flows.set_step(flow, '1', 'running', session=pick)
+        self.assertEqual(self.flow_json(flow)['steps']['1']['session'], 'run-old')
+
+    def test_start_run_refuses_with_the_error_of_run_step(self):
+        flow, _ = self.start()
+        self.in_folder(self.repo)  # not the worktree of the story
+        self.write('docs/plans/20261201-catalog.md', PLAN)
+        with unittest.mock.patch.object(sessions, 'require_tools'), \
+                unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            runcmd.start_run(flow, '1', 'docs/plans/20261201-catalog.md')
+        start.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())['error'],
+                         f'story 1 has no worktree yet: run design worktree 1 --flow {flow}')
+
+    def test_start_plan_prints_nothing_and_starts_the_plan_of_the_story(self):
+        flow, _ = self.start()
+        wt = Path(steps.open_step(flow, '1')['worktree'])
+        self.in_folder(wt)
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S1', 'flow': flow}) as start, \
+                redirect_stdout(io.StringIO()) as out:
+            sid = plancmd.start_plan(flow, '1', ['--wait=1m'])
+        self.assertEqual((sid, out.getvalue()), ('S1', ''))
+        args, kwargs = start.call_args
+        self.assertEqual((args[0], args[2], args[3], args[4]), ('plan', ['--wait=1m'], 2, flow))
+        self.assertEqual((kwargs['extra']['step'], kwargs['extra']['design']), ('1', DESIGN))
+        self.assertTrue(args[1].startswith('Story 1 — Crawler catalog'), args[1])
+        self.assertTrue(kwargs['prompt'].startswith(args[1] + ' Autopilot context: '))
+        self.assertFalse(kwargs['report'])
+        # `plan --flow --step` gives the same start and prints its result
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S2', 'flow': flow}) as again:
+            plancmd.cmd_plan(argparse.Namespace(
+                desc=None, flow=flow, step='1', cli_args=['--wait=1m'], max_restarts=2,
+                no_context=False))
+        self.assertEqual(again.call_args[0], args)
+        self.assertEqual(dict(again.call_args[1], report=False), kwargs)
+        self.assertTrue(again.call_args[1]['report'])  # start_session prints the result
+        # a change that the story applied: only the text of the runner has it
+        changes._append(flow, 'c1', '1', 'story', 'applied', text='Add a column')
+        with unittest.mock.patch.object(sessions, 'start_session', return_value={
+                'session': 'S3', 'flow': flow}) as third:
+            plancmd.start_plan(flow, '1', ['--wait=1m'])
+        self.assertEqual(third.call_args[0], args)
+        self.assertEqual(third.call_args[1], dict(kwargs, prompt=kwargs['prompt'].replace(
+            args[1], f'{args[1]} Changes asked by the user: (c1) Add a column', 1)))
+
     def test_a_resumed_story_session_keeps_its_step(self):
         flow, _ = self.start()
         wt = Path(steps.open_step(flow, '1')['worktree'])
@@ -1040,8 +1237,9 @@ class RunStepGuards(FlowRepo):
     def accepted(self, *argv):
         """The story that the guards give to the launch."""
         args = self.run_args(*argv)
-        with unittest.mock.patch.object(runcmd, 'run_story') as launch, \
-                unittest.mock.patch.object(sessions, 'start_session') as start:
+        with unittest.mock.patch.object(runcmd, 'run_story', return_value={}) as launch, \
+                unittest.mock.patch.object(sessions, 'start_session') as start, \
+                redirect_stdout(io.StringIO()):
             args.fn(args)
         start.assert_not_called()  # the launch of a plain run
         launch.assert_called_once()
@@ -1544,6 +1742,52 @@ class PublishStory(EpicRepo):
                 with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
                     epicmerge.merge_step(flow, '1')
 
+    def no_gh(self):
+        """The environment of a driver that finds no gh."""
+        return dict(self.env, PATH=autopilot_fence.path_without('gh', self.env['PATH']))
+
+    def driver_steps_on(self):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = on\n', encoding='utf-8')
+
+    def test_a_publish_with_no_gh_merges_only_when_the_driver_runs_the_steps(self):
+        # the old worker path first: the key on is the default since Story 14
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        out = self.publish(name, wt, env=self.no_gh())
+        self.assertEqual((out['pushed'], out['pr']), (True, None))
+        self.assertIn('install and log in to gh', out['skipped'])
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((step.get('pr'), step['pr_skipped'], step['published_session'],
+                          step['published_status'], step['published_sha']),
+                         (None, publish.NO_TOOL, name, 'done', git(wt, 'rev-parse', 'HEAD')))
+        with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):  # the key is off
+            epicmerge.merge_step(flow, '1')
+        self.driver_steps_on()
+        self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
+        self.assertEqual(self.merges(flow), ['Merge story 1: Crawler catalog'])
+
+    def test_a_later_publish_ends_the_merge_with_no_request(self):
+        flow, _ = self.start()
+        wt, name = self.story(flow, '1', {'a.txt': 'a\n'}, publish=False)
+        self.driver_steps_on()
+        for n, extra in enumerate(({'FAKE_PR_BASE': self.branch},  # it stops after the push
+                                   {'FAKE_GH_CREATE_FAILS': '1'})):  # gh refuses the request
+            with self.subTest(extra=extra):
+                self.publish(name, wt, env=self.no_gh())
+                self.assertIn('pr_skipped', self.flow_json(flow)['steps']['1'])
+                sha = self.work(wt, {f'more{n}.txt': 'm\n'})
+                self.publish(name, wt, ok=False, env=dict(self.env, **extra))
+                step = self.flow_json(flow)['steps']['1']
+                self.assertEqual((step.get('pr'), step.get('pr_skipped'), step['published_sha']),
+                                 (None, None, sha))
+                with self.assertRaisesRegex(flows.FlowError, 'has no pull request yet'):
+                    epicmerge.merge_step(flow, '1')
+        self.publish(name, wt, env=self.no_gh())
+        self.publish(name, wt)  # gh is there now
+        step = self.flow_json(flow)['steps']['1']
+        self.assertEqual((bool(step.get('pr')), step.get('pr_skipped')), (True, None))
+
 
 class Merge(EpicRepo):
 
@@ -1734,6 +1978,39 @@ class Merge(EpicRepo):
         self.assertEqual(self.states(flow), {'1': 'done', '2': 'done', '3': 'done'})
 
 
+    def test_the_merge_of_a_story_never_finishes_another_journal_for_a_newer_commit(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        self.story(flow, '2', {'b.txt': 'b\n'})
+        with unittest.mock.patch.object(epicmerge, 'merge_commit', side_effect=Interrupted):
+            with self.assertRaises(Interrupted):
+                epicmerge.merge_step(flow, '1')
+        info = self.flow_json(flow)  # a publish of story 1 after its checks: no check saw it
+        info['steps']['1']['published_sha'] = 'f' * 40
+        self.edit_flow_json(flow, steps=info['steps'])
+        tip = self.remote_sha(EPIC)
+        out = epicmerge.merge_step(flow, '2')
+        [other] = out['settled']
+        self.assertEqual(other['step'], '1')
+        self.assertIn('checks belong to', other['error'])
+        self.assertEqual(self.states(flow)['1'], 'merging')
+        self.assertEqual(len(self.merges(flow)), 1)  # the merge of story 2 only
+        self.assertNotEqual(self.remote_sha(EPIC), tip)
+
+    def test_a_merge_refuses_a_request_that_the_checks_did_not_read(self):
+        flow, _ = self.start()
+        self.story(flow, '1', {'a.txt': 'a\n'})
+        step = self.flow_json(flow)['steps']['1']
+        before, tip = self.states(flow)['1'], self.remote_sha(EPIC)
+        other = 'https://github.com/o/r/pull/99'
+        self.assertNotEqual(step.get('pr'), other)
+        with self.assertRaises(epicmerge.CommitChanged):  # the commit is the same: the request not
+            epicmerge.merge_step(flow, '1', step['published_sha'], other)
+        self.assertEqual((self.states(flow)['1'], self.remote_sha(EPIC), self.merges(flow)),
+                         (before, tip, []))
+        out = epicmerge.merge_step(flow, '1', step['published_sha'], step.get('pr'))
+        self.assertEqual(out['state'], 'done')
+
     def test_a_merge_retry_needs_the_pr_that_a_later_publish_lost(self):
         flow, _ = self.start()
         _, name = self.story(flow, '1', {'a.txt': 'a\n'})
@@ -1855,9 +2132,102 @@ class Merge(EpicRepo):
         self.assertEqual(epicmerge.merge_step(flow, '1')['state'], 'done')
 
 
+class MergedOnTheHost(EpicRepo):
+    """The user merged or pushed into the integration branch on the remote: with the steps of the
+    driver (`driver_steps`), `design merge` takes these commits before its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.driver_steps('on')
+        self.flow, _ = self.start()
+        self.clone = Path(self.tmp.name) / 'clone'
+
+    def driver_steps(self, value):
+        Path(self.env['AUTOPILOT_CONFIG']).write_text(f'driver_steps = {value}\n',
+                                                      encoding='utf-8')
+
+    def on_host(self, *commands):
+        """Git commands on the integration branch in another clone, then its push; its commit."""
+        git(self.tmp.name, 'clone', '-q', '-b', EPIC, str(self.remote), str(self.clone))
+        for argv in commands:
+            git(self.clone, *argv)
+        git(self.clone, 'push', '-q', 'origin', EPIC)
+        return git(self.clone, 'rev-parse', 'HEAD')
+
+    def branch_of(self, sid):
+        return 'origin/' + self.flow_json(self.flow)['steps'][sid]['branch']
+
+    def in_sync(self):
+        """The integration branch is the same here and on the remote; its first-parent line."""
+        wt = self.epic_wt(self.flow)
+        self.assertEqual(self.remote_sha(EPIC), git(wt, 'rev-parse', EPIC))
+        return git(wt, 'log', '--first-parent', '--format=%s', EPIC).splitlines()
+
+    def test_a_request_that_was_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.story(self.flow, '2', {'b.txt': 'b\n'})
+        self.on_host(('merge', '-q', '--no-ff', '-m', 'Merge pull request #11',
+                      self.branch_of('1')))
+        out = epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((out['state'], out['cleanup']['done']), ('done', True))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 1 done',
+                                              'Merge pull request #11'])
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['state'], 'done')  # the later ones
+        self.in_sync()
+
+    def test_a_request_that_was_squashed_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.on_host(('merge', '-q', '--squash', self.branch_of('1')),
+                     ('commit', '-qm', 'Crawler catalog (#11)'))
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.assertIn('Crawler catalog (#11)', self.in_sync())
+
+    def test_a_conflict_that_was_resolved_and_merged_on_the_host_ends_the_story(self):
+        self.story(self.flow, '1', {'a.txt': 'one\n'})
+        self.story(self.flow, '2', {'a.txt': 'two\n'})
+        epicmerge.merge_step(self.flow, '1')
+        self.assertEqual(epicmerge.merge_step(self.flow, '2')['conflicts'], ['a.txt'])
+        with self.assertRaisesRegex(flows.FlowError, 'still has the commit that conflicted'):
+            epicmerge.merge_step(self.flow, '2')  # the remote has no merge yet
+        self.on_host(('merge', '-q', '--no-ff', '-X', 'ours', '-m', 'Merge pull request #12',
+                      self.branch_of('2')))
+        out = epicmerge.merge_step(self.flow, '2')
+        self.assertEqual((out['merged'], out['state'], out['cleanup']['done']),
+                         (True, 'done', True))
+        step = self.flow_json(self.flow)['steps']['2']
+        self.assertFalse({'conflicts', 'conflict_sha'} & set(step))
+        self.assertEqual(self.in_sync()[:2], ['docs(epic): story 2 done',
+                                              'Merge pull request #12'])
+
+    def test_a_branch_that_cannot_fast_forward_merges_nothing(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        tip = self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        wt = self.epic_wt(self.flow)
+        head = self.work(wt, {'own.txt': 'own\n'})
+        with self.assertRaisesRegex(flows.FlowError, f'{tip[:12]} of {EPIC}.*cannot fast-forward'):
+            epicmerge.merge_step(self.flow, '1')
+        self.assertEqual((git(wt, 'rev-parse', 'HEAD'),
+                          self.flow_json(self.flow)['steps']['1']['state']), (head, 'running'))
+        git(wt, 'merge', '-q', '--no-edit', tip)  # by hand, as the error says
+        self.assertEqual(epicmerge.merge_step(self.flow, '1')['state'], 'done')
+        self.in_sync()
+
+    def test_with_the_key_off_nothing_changes(self):
+        self.story(self.flow, '1', {'a.txt': 'a\n'})
+        self.driver_steps('off')
+        self.on_host(('commit', '-q', '--allow-empty', '-m', 'on the host'))
+        with self.assertRaisesRegex(flows.FlowError, 'never forced'):
+            epicmerge.merge_step(self.flow, '1')
+
+
 class MergeRecovery(EpicRepo):
     """design merge after a stop inside Git, with a commit that it cannot take, a second time, and
-    with a push that fails."""
+    with a push that fails. The old worker path (`driver_steps = off`): MergedOnTheHost tests the
+    merge of the driver, which takes the commits of the remote first."""
+
+    def setUp(self):
+        super().setUp()
+        Path(self.env['AUTOPILOT_CONFIG']).write_text('driver_steps = off\n', encoding='utf-8')
 
     @staticmethod
     def merging(wt):
@@ -2306,7 +2676,7 @@ class FlowCleanup(EpicRepo):
         url = self.publish(name, wt)['pr']['url']
         self.assertEqual(self.flow_json(flow)['publish'], {
             'pr': url, 'branch': self.BRANCH, 'base': self.branch, 'remote': 'origin',
-            'session': name})
+            'session': name, 'done': True})
         return flow, wt
 
     def merge_pr(self, **changes):
@@ -2455,6 +2825,27 @@ class FinalPullRequest(EpicRepo):
             again = steps.publish_epic(flow)
         self.assertEqual((again['pr']['created'], again['pr']['url']),
                          (False, 'https://github.com/o/r/pull/7'))
+
+    def test_a_story_that_merges_before_the_save_leaves_the_draft_unpublished(self):
+        flow, _ = self.start()
+        real = steps.open_pr
+
+        def merged_meanwhile(*args, **kwargs):  # the last merge comes after git_lock is released
+            out = real(*args, **kwargs)
+            self.set_done(flow, '1', '2', '3')
+            return out
+
+        with unittest.mock.patch.object(steps, 'open_pr', merged_meanwhile):
+            out = steps.publish_epic(flow)
+        info = self.flow_json(flow)
+        self.assertEqual((out['draft'], out['flow_done'], info['state']), (True, False, 'active'))
+        self.assertIs(info['epic']['published_all'], False)
+        self.assertEqual(info['epic']['published_waiting'], ['1', '2', '3'])
+        self.assertFalse(flowdone.epic_published(info))
+        out = steps.publish_epic(flow)  # the next publish has every story: the request is ready
+        info = self.flow_json(flow)
+        self.assertEqual((info['epic']['published_all'], out['flow_done']), (True, True))
+        self.assertTrue(flowdone.epic_published(info))
 
     def test_a_reused_draft_becomes_ready_when_every_story_is_done(self):
         flow, _ = self.start()
@@ -2817,6 +3208,27 @@ class RepositoryUrls(unittest.TestCase):
                     self.assertEqual(run.call_args[0][0], ['ssh', '-G', *tail])
             self.assertEqual(remotes.repo_url('https://[2001:db8::1]:8443/o/r'),
                              'https://[2001:db8::1]:8443/o/r')
+
+    def test_the_address_of_a_network_check_is_the_one_that_git_connects_to(self):
+        config = 'user git\nhostname lab.corp\nport 2200'
+        with unittest.mock.patch.object(common, 'run_quiet') as run, \
+                unittest.mock.patch.dict(os.environ, {'GIT_SSH_COMMAND': '', 'GIT_SSH': ''}):
+            for ssh, url, address in (
+                    ((1, ''), 'http://u:secret@lab.corp/g/r.git', 'http://lab.corp'),
+                    ((1, ''), 'https://lab.corp:8443/g/r.git', 'https://lab.corp:8443'),
+                    ((1, ''), 'ssh://git@lab.corp:2222/g/r.git', 'ssh://lab.corp:2222'),
+                    ((1, ''), 'git@lab.corp:g/r.git', 'ssh://lab.corp:22'),
+                    ((1, ''), 'git@[2001:db8::1]:g/r.git', 'ssh://[2001:db8::1]:22'),
+                    ((0, config), 'git@work:g/r.git', 'ssh://lab.corp:2200'),
+                    ((0, 'hostname ssh.github.com\nport 443'), 'git@github.com:o/r.git',
+                     'ssh://ssh.github.com:443'),
+                    ((1, ''), '/local/r.git', None), ((1, ''), 'C:/r.git', None),
+                    ((1, ''), 'file:///g/r.git', None), ((1, ''), None, None)):
+                with self.subTest(url=url, ssh=ssh):
+                    run.return_value = ssh
+                    self.assertEqual(remotes.connect_url(url), address)
+                    if address:
+                        self.assertIsNotNone(netwait.address(address))
 
     def test_an_output_to_parse_has_no_diagnostics(self):
         argv = [sys.executable, '-c', "import sys; print('out'); print('note', file=sys.stderr)"]

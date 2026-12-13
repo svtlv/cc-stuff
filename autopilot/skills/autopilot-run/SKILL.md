@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-run" or "$
 argument-hint: "<plan file> [-- extra runner flags such as --tasks-only]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent, CronCreate, CronDelete
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # Autopilot Run
@@ -12,37 +12,6 @@ metadata:
 Execute an implementation plan with the autonomous plan runner (ralphex) and
 stay with it until it finishes: report progress, surface every error, and
 restart automatically after failures.
-
-## Worker Mode
-
-The `autopilot` orchestrator starts this skill in a worker subagent with a
-brief (`../autopilot/references/worker.md`). In worker mode:
-
-- never ask the user: answer trivial prompts at once (`--by agent`) and
-  send the critical ones to the flow's queue with `AP question add
-  --session <session> --prompt <id>`;
-- read the session with `AP next <session> --worker <label>`, and post
-  nothing;
-- wait for no run and no CI: after `AP run` starts, and after each relayed
-  prompt, run `AP flow handoff --flow <flow> --worker <label> --session
-  <session> --next "<what is left>"`, then end with `"state":
-  "handed-off"` ("Hand Off a Wait" in `worker.md`). The queue sends the
-  answer to the runner;
-- wait for an own question (one with no session) with `AP question wait
-  <qid> --worker <label>`, never with a background command, a timer or a
-  loop of `AP next`. This replaces the loop of Step 4;
-- pass the brief's `--flow`; for a story of an epic run `AP run --plan
-  <plan> --flow <flow> --step <id>` in the story's worktree, then `AP
-  publish <session> --step <id> --worker <label>`, hand off the checks of
-  its pull request (`--ci <url>`), and `AP design merge <id> --flow <flow>
-  --worker <label>` only when they pass or there are none;
-- skip Step 0 and the start question of Step 2 (the decide question,
-  `decide = 0` or the approved epic is the consent), recover per
-  `recovery.md`, and return the JSON summary of `worker.md` instead of
-  Step 5.
-
-A flow stop (`flow stop`) cancels the open questions of the worker: end
-the stage and return `"state": "stopped"`.
 
 ## Paths
 
@@ -63,7 +32,6 @@ Resolve paths from the directory holding this `SKILL.md`:
 | Reports for the user, final report | `../autopilot/references/report.md` |
 | Rate limits | `../autopilot/references/limits.md` |
 | Response times | `../autopilot/references/response-times.md` |
-| Worker brief (worker mode) | `../autopilot/references/worker.md` |
 | Docs folders and terms | `../autopilot/references/docs-layout.md` |
 
 Read both references before the first driver call. Below, `AP` means
@@ -77,7 +45,7 @@ latest stable version.
 ## Step 0 — Setup Gate
 
 For a new run, follow `preflight.md` before anything else. Skip it with a
-flow id (worker or inline mode), and to resume, watch or reattach.
+flow id (the inline mode of a flow), and to resume, watch or reattach.
 
 ## Step 1 — Pick the Plan
 
@@ -117,7 +85,7 @@ doctor --json` from the repository root.
 | `cli_config.spec_problems` not empty | The phase specs would send the wrong executor's models. Recommend starting with `-- --plan-model=: --task-model=: --review-model=:` (this run only) and fixing `.ralphex/config` later; `preflight` response time. |
 | `active_sessions` has a live `run` for this plan | Attach to it: skip Step 3 and go to Step 4 with that session. |
 | `reviews.code_review`: tool `codex`, not usable | The driver skips the external review for this run on its own; say why in one line (from `reason`) and how to fix it. |
-| Where the run works | Run `AP place --plan <path>` and use the recommended option's `run_args` ("Where the Run Works" in `../autopilot/references/worker.md`): a new worktree in `<parent>/workspaces/<repo>/<Summary>` when the plan is on the default branch in the main checkout, here when this is already a worktree or a feature branch. Uncommitted files other than the plan block "here" on the default branch; the worktree leaves them untouched. Never stash or discard them. When the user passed `--worktree` and `place` shows it is not usable, say why and offer the recommended place. `recommended: null`: show `why` and stop until the user fixes it. |
+| Where the run works | Run `AP place --plan <path>` and use the recommended option's `run_args` ("Where the Run Works" below): a new worktree in `<parent>/workspaces/<repo>/<Summary>` when the plan is on the default branch in the main checkout, here when this is already a worktree or a feature branch. Uncommitted files other than the plan block "here" on the default branch; the worktree leaves them untouched. Never stash or discard them. When the user passed `--worktree` and `place` shows it is not usable, say why and offer the recommended place. `recommended: null`: show `why` and stop until the user fixes it. |
 
 State what will run in one short table: plan, where (`place`: new
 worktree, this worktree or this checkout), branch (current or the one the
@@ -130,9 +98,7 @@ hours and spends model usage), so ask unless the user already asked to
 start right away, the `autopilot` skill obtained consent, or `decide` is
 0 (below).
 
-**No start question (`decide = 0`).** This part is not for worker mode: a
-worker logs the decision on the flow only ("No Implement Question" in
-`../autopilot/references/worker.md`). Run `AP policy`. A `timeout` of 0
+**No start question (`decide = 0`).** Run `AP policy`. A `timeout` of 0
 for `decide` means that `[timeouts] decide = 0` (`0s`, `now`) is set.
 Then skip the start question and start no `ask-timer`. Start the run
 (Step 3) in the recommended place. Log the decision on the run session:
@@ -161,6 +127,34 @@ the turn ends. Start the run when the timer expires. Log the
 start decision on the run session once it exists (`--by auto --question
 ... --waited <N>` when it started on the timeout, per "Logging Critical
 Decisions" in `monitoring.md`).
+
+### Where the Run Works
+
+The runner can make a worktree only from the default branch. A run on a
+feature branch works on that branch in place. `AP place` applies these rules:
+
+| This checkout | Recommended | Other option |
+|---|---|---|
+| Main checkout, default branch | New worktree in `workspaces/<repo>/` (`--new-worktree`) | Here, on a new branch (only with a clean tree) |
+| Linked worktree, feature branch | Here, in this worktree | None: the runner cannot make a worktree from a feature branch |
+| Main checkout, feature branch | Here, on this branch | None, for the same reason |
+| Linked worktree, default branch | Here, on a new branch in this worktree | New worktree |
+| Detached HEAD, rebase or merge in progress | None (`recommended: null`) | None: show `why` and stop until the user fixes it |
+
+A new worktree is the folder `<parent>/workspaces/<repo>/<Summary>`.
+`<parent>` holds the main checkout, and `<Summary>` is the plan title (else
+the branch with a capital first letter). An existing worktree of the branch
+is used again. `AP run --new-worktree` makes it with `git worktree add`. It
+moves the plan and the files that the flow changed into it, and commits them
+there. This checkout gets those files back as in HEAD and never changes its
+branch. The runner's own `--worktree` is not used. The worktree stays after
+the run for review: `AP flow cleanup` removes it after the merge of its pull
+request (with no flow: `git worktree remove <path>`).
+
+`names` of `place` holds the proposed branch and folder (`{type}/{slug}`): do
+not ask for a ticket or an issue key. When the user names a branch, run `AP
+place` again with `--branch <name>`. `use_worktree = true` in a runner config
+is a blocker of `place`: recommend removing it through setup.
 
 ## Step 3 — Start
 
@@ -219,11 +213,8 @@ a new chat, or after any interruption, reattach with `AP next <session>
 
 ## Step 5 — Final Report
 
-Always, whatever the outcome. In worker mode, publish as the brief says
-and return the JSON summary: the orchestrator writes the report for the
-whole flow. Otherwise publish first, as "Publish" in
-`../autopilot/references/worker.md` describes (`AP publish <session> --body-file <file>`: push the branch,
-open a pull request against the branch the run started from), then
+Always, whatever the outcome. Publish first ("Publish" below: push the
+branch, open a pull request against the branch the run started from), then
 follow "Reports for the User" in `report.md` and the parts below it, with
 `AP report --flow <id>`: first every decision
 made without the user (`without_user`), then the goal and what was done
@@ -232,6 +223,29 @@ status), then only the open items that need the user. Note where the plan went w
 Then run `AP mark-reported --flow <flow>` (the supervisor stops waking) and
 delete the chat wake cron job if one was made. Stop the watcher of the run and
 do not start a new one.
+
+### Publish
+
+When the run has commits, publish it, whatever the outcome:
+
+1. Write the pull request description to a file in the session folder
+   ("Pull Request Description" in `report.md`).
+2. Run `AP publish <session> --body-file <file>`. It pushes the run branch
+   (never forced) and opens a pull request into the branch that the run
+   started from, or uses the open request of the branch again. A `done` run,
+   and a stopped run that finished all its work, open a ready request. Each
+   other run opens a draft with its `draft_reasons`. The title is the plan
+   title. Pass `--title` only for a title that the user names.
+3. Put the result in the report: the link, or `skipped` with its reason. For
+   a draft, add the `draft_reasons`. A failed push or pull request never
+   stops the report. An `error` of `publish` keeps its journal: run the same
+   command again. It does not push or open a request twice.
+
+A run always opens a pull request, and no config changes this. The user can
+choose otherwise in the chat: "push only" gives `--mode push`, "don't push"
+gives `--mode off`, and "open it as a draft" adds `--draft`. With a flow,
+record the choice with `AP flow publish-choice --flow <flow>` and the same
+options: `publish` reads it, also after a kill.
 
 ## Showing Questions
 

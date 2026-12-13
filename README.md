@@ -6,7 +6,7 @@ A public collection of plugins for developer workflows. See each plugin for its 
 
 | Plugin | Description | Version |
 |--------|-------------|---------|
-| [autopilot](./autopilot/) | Orchestrate worker subagents from a task to a pull request: triage one story or an epic, plan with you, run supervised implementations with automatic restarts and live status, run the stories of an epic in parallel worktrees and record backlog items; includes guided setup of the plan runner and model router | 2.1.0 |
+| [autopilot](./autopilot/) | Take a task from description to a pull request with a background driver that runs each step with no subagent: triage one story or an epic, plan with you, run supervised implementations with automatic restarts and live status, run the stories of an epic in parallel worktrees and record backlog items; includes guided setup of the plan runner and model router | 2.2.0 |
 | [code-explainer](./code-explainer/) | Explain code and plans with diagrams and tables, summarize files, folders, designs, text and chats in short linked bullets, or combine both in one report | 0.4.0 |
 | [partner-agents](./partner-agents/) | Run AI agents as equal partners in their own terminal tabs (Orca-aware), debating every decision with you, with an exclusive write baton | 1.5.0 |
 | [pr-review-toolkit](./pr-review-toolkit/) | Address supplied review feedback or fetch GitHub PR and Orca editor comments in Claude Code and Codex | 0.8.0 |
@@ -53,9 +53,9 @@ Both hosts use the same skills and scripts. Claude reads `.claude-plugin/marketp
 
 ### [autopilot](./autopilot/)
 
-Takes a task from description to a pull request with the [ralphex](https://github.com/svtlv/ralphex) plan runner and the [agrouter](https://github.com/svtlv/agrouter) model router, with you in the loop. The chat is an orchestrator: it starts worker subagents, relays their critical questions to you one at a time through a question queue, restarts lost workers and writes the final report:
+Takes a task from description to a pull request with the [ralphex](https://github.com/svtlv/ralphex) plan runner and the [agrouter](https://github.com/svtlv/agrouter) model router, with you in the loop. The chat starts a flow and watches it: the conductor of the driver runs each step in the background with no subagent. The chat relays the critical questions to you one at a time through a question queue, records your change requests and writes the final report:
 
-- `autopilot` runs the whole flow. A triage question picks the path. SIMPLE: one worker at a time plans, explains the plan (through code-explainer's `explain-summarize` when installed), asks whether to implement (`[timeouts] decide = 0` skips the explanation and the question), runs and opens the pull request. COMPLEX: a design worker writes an epic in `docs/designs/`; after your approval its stories run in parallel worktrees (at most 3 at a time, each after the stories it depends on), each with its own plan, run and pull request into the integration branch `epic/<slug>`, and one final pull request goes into the base branch
+- `autopilot` runs the whole flow. A triage question picks the path. SIMPLE: the conductor plans, explains the plan (through code-explainer's `explain-summarize` when installed), asks whether to implement (`[timeouts] decide = 0` skips the explanation and the question), runs and opens the pull request. COMPLEX: the design step of the runner writes an epic in `docs/designs/`; after your approval its stories run in parallel worktrees (at most 3 at a time, each after the stories it depends on), each with its own plan, run and pull request into the integration branch `epic/<slug>`, and one final pull request goes into the base branch
 - `autopilot-design` writes an epic the way the runner's plan mode writes a plan: clarifying questions, a draft you accept or revise, then a high-level design with one story per future plan; it also converts an svtlv design into an epic
 - `autopilot-plan` only plans: it relays every clarifying question and plan draft (accept, revise, edit, reject) and stops with a plan file
 - `autopilot-run` only executes an existing plan: it reports the phase, the current task and what the run is doing now, quotes every error, and restarts failed attempts automatically
@@ -69,7 +69,7 @@ Takes a task from description to a pull request with the [ralphex](https://githu
 
 **Other hosts:** any agent that loads `SKILL.md` skills and runs shell commands; copy the five skill directories side by side (see the [plugin README](./autopilot/README.md#install))
 
-**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
+**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`; an epic needs v1.7.0-windows.7 or newer), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
 
 ---
 

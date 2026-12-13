@@ -8,6 +8,9 @@ from pathlib import Path
 from . import common
 from .common import die, emit
 
+# the phase model keys of the runner config, in the order of its help text
+PHASE_MODEL_KEYS = ('plan_model', 'design_model', 'task_model', 'review_model')
+
 # every character that str.splitlines reads as a line end: the INI reader splits on all of them
 LINE_BREAK = re.compile(r'[\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
 

@@ -18,7 +18,7 @@ REFS = SKILLS / 'autopilot/references'
 
 RULE = 'Showing a Question'
 # the files that ask the user and so link to the rule
-LINKING = ('hosts.md', 'orchestrator.md', 'worker.md', 'response-times.md', 'monitoring.md',
+LINKING = ('hosts.md', 'orchestrator.md', 'response-times.md', 'monitoring.md',
            'preflight.md', 'recovery.md', 'limits.md', 'control.md')
 NOTHING_FOLLOWS = re.compile(r'nothing\s+(?:follows|after)', re.I)
 
@@ -209,18 +209,20 @@ class NoReferenceTellsTheChatToUseADialog(unittest.TestCase):
 
 
 class TheDesignReviewQuestionHasItsExplanation(unittest.TestCase):
-    def test_worker_and_orchestrator_name_the_explain_step(self):
-        for name in ('worker.md', 'orchestrator.md'):
-            body = text(name)
-            for part in ('explain-summarize', '--details-file', 'design-review details file',
-                         'epic-explain.md'):
-                with self.subTest(file=name, part=part):
-                    self.assertIn(part, body)
+    def test_the_orchestrator_names_the_explain_step(self):
+        body = text('orchestrator.md')
+        for part in ('explain-summarize', '--details-file', 'design-review details file',
+                     'epic-explain.md'):
+            with self.subTest(part=part):
+                self.assertIn(part, body)
 
-    def test_the_worker_never_uses_a_dialog_and_names_who_waits(self):
-        body = flat('worker.md')
-        self.assertIn('never use a question tool or a dialog', body)
-        self.assertIn('names the worker that waits', body)
+    def test_only_the_chat_asks_and_each_question_names_who_waits(self):
+        # the rule of the old worker brief, now in hosts.md: the conductor and a decision model
+        # send each question to the queue
+        body = flat('hosts.md')
+        self.assertIn('never use a question tool', body)
+        self.assertIn('the question names who waits (`--from`)', body)
+        self.assertIn('Only the orchestrator chat asks the user', body)
 
 
 class OnlyFourSkillsMayNameTheDialogTool(unittest.TestCase):
@@ -273,10 +275,10 @@ class EachSkillLinksTheRule(unittest.TestCase):
     def test_the_plan_skill_shows_a_critical_prompt_as_the_last_part(self):
         body = skill_flat('autopilot-plan')
         step = body.split('3. Show a critical prompt in plain text', 1)[1].split(' 4. On the', 1)[0]
-        for part in ('push notification', 'last part of the last message', 'Nothing follows it',
-                     'the worker that waits'):
+        for part in ('push notification', 'last part of the last message', 'Nothing follows it'):
             with self.subTest(part=part):
                 self.assertIn(part, step)
+        self.assertNotIn('worker', step)  # the skill has no worker mode (Story 14)
         self.assertIn('reminder', body.split('5. Keep one `AP next', 1)[1])
 
     def test_the_run_skill_shows_the_start_question_as_the_last_part(self):
@@ -325,32 +327,34 @@ class TheDesignSkillExplainsTheEpic(unittest.TestCase):
             with self.subTest(part=part):
                 self.assertIn(part, self.flat)
 
-    def test_the_explain_step_comes_before_the_design_review_step(self):
-        step5 = self.body.split('## Step 5', 1)[1].split('## Step 6', 1)[0]
-        step6 = self.body.split('## Step 6', 1)[1].split('## Rules', 1)[0]
-        self.assertIn('4. Explain the epic.', step5)
-        self.assertIn('epic-explain.md', step5)
-        self.assertIn('compact built-in report', re.sub(r'\s+', ' ', step5))
-        self.assertIn('--details-file <flow_dir>/epic-explain.md', step6)
-        self.assertIn('--approve-design', step6)
+    def test_the_conductor_explains_the_epic_before_the_design_review(self):
+        """Story 14: the conductor writes the explanation; the chat shows it before the
+        design-review question."""
+        watch = self.body.split('## Step 2', 1)[1].split('## Step 3', 1)[0]
+        watch = re.sub(r'\s+', ' ', watch)
+        for part in ('The conductor writes `<flow_dir>/epic-explain.md` with no model before the '
+                     'design-review question', 'compact built-in report',
+                     'Show it in short form, with the file path, before the question'):
+            with self.subTest(part=part):
+                self.assertIn(part, watch)
 
     def test_the_old_review_file_is_gone(self):
         self.assertNotIn('epic-review.md', self.body)
 
-    def test_a_large_draft_round_gets_the_same_explanation(self):
-        step4 = self.body.split('## Step 4', 1)[1].split('## Step 5', 1)[0]
-        step4 = re.sub(r'\s+', ' ', step4)
-        for part in ('large draft round', 'explain-summarize', 'epic-draft-<round>-explain.md',
-                     '--details-file'):
+    def test_the_chat_writes_no_draft_of_its_own(self):
+        """Story 14: the runner writes the drafts, so no draft round and no draft explanation of
+        the chat stays."""
+        for part in ('epic-draft-', 'large draft round', '--approve-design'):
             with self.subTest(part=part):
-                self.assertIn(part, step4)
+                self.assertNotIn(part, self.body)
+        self.assertIn('The chat writes no draft and no epic', self.flat)
 
     def test_the_task_description_is_asked_in_plain_text(self):
-        step1 = self.body.split('## Step 1', 1)[1].split('## Step 2', 1)[0]
-        self.assertIn('plain text', re.sub(r'\s+', ' ', step1))
+        step1 = re.sub(r'\s+', ' ', self.body.split('## Step 1', 1)[1].split('## Step 2', 1)[0])
+        self.assertIn('in one open question in plain text (untimed), before the flow starts', step1)
 
-    def test_the_worker_and_the_skill_use_the_same_file_name(self):
-        for name in ('worker.md', 'orchestrator.md'):
+    def test_the_driver_and_the_skill_use_the_same_file_name(self):
+        for name in ('driver.md', 'orchestrator.md'):
             with self.subTest(file=name):
                 self.assertIn('epic-explain.md', text(name))
 
