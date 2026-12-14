@@ -5,18 +5,24 @@ where: autopilot/skills/autopilot/scripts/autopilot_driver/ (a new service next 
 finding_key: autopilot-notification-service
 priority: P2
 ---
-# Add a notification service with providers (Telegram first), so a user away from the terminal learns of questions, results and problems
+# Add a Telegram notification service, so a user away from the terminal learns of questions, results and problems
 
 ## Goal
 
-Owner request of 2026-12-14: a separate service, like the watchdog, sends messages to a messenger (Telegram, WhatsApp or another provider). It reports an open question, finished work and a problem. The user can also ask it for the state of the flow and the status of the stories.
+Owner decision of 2026-12-14: Telegram only, and the same principle as ralphex. The user creates a bot. Autopilot sends messages through the Telegram Bot API with a bot token and a chat id from the user-level config. A separate service, like the watchdog, does it. It reports an open question, finished work (a story, the flow) and a problem. The user can ask it, in the same chat, for the state of the flow and the status of the stories. Other messengers (WhatsApp and others) are out of scope.
 
 ```
-flow files + question queue ──► service (own process) ──► provider ──► messenger
-   (read only)                      ▲  rules, dedupe            Telegram first
-                                    └── "status" from the allowlisted chat
+flow files + question queue ──► service (own process) ──► Telegram Bot API ──► chat of the user
+   (read only)                      ▲  rules, dedupe        sendMessage
+                                    └── "status" from the allowlisted chat (getUpdates)
 ```
 **Note:** the service only reads the flow state. It never stops or delays a flow.
+
+## How ralphex does it
+
+ralphex reads these keys from its global config: `notify_channels` (the list of on channels, with `telegram`), `notify_telegram_token` (secret, from BotFather), `notify_telegram_chat` (a chat id, or a channel name) and `notify_timeout_ms`. `notify.py` sends the same way: one `sendMessage` call to `https://api.telegram.org/bot<token>/sendMessage`. ralphex only sends. It never calls `getUpdates`.
+
+Recommendation: reuse `notify_telegram_token` and `notify_telegram_chat` from the global ralphex config. A user who has ralphex notifications set up needs no second setup. The service needs its own on-switch, because `notify_channels` turns on the messages of ralphex.
 
 ## Evidence
 
@@ -30,13 +36,13 @@ What exists today:
 - `watchdog.py` restarts lost supervisors, wakes chats and sends no message to the user.
 - `AP flow status` (`waiting.status_view`) gives the data for a status reply. The layout is "The Status of All Stories" in `monitoring.md`.
 
-Missing: a message for an open question, for a done story or flow and for a problem, with no chat open. No status on request from a messenger. No provider for a messenger other than the end of a run.
+Missing: a Telegram message for an open question, for a done story or flow and for a problem, with no chat open. No status on request from Telegram.
 
 ## Open questions for the design
 
-- Answering a question from the messenger was NOT requested. Decide later if it is allowed. Status is read only.
-- WhatsApp needs an official business API or a third-party bridge, unlike a Telegram bot. Decide if it is worth the cost. Telegram is the first provider.
-- Reuse the `notify_*` values of ralphex, or use separate values. A shared bot token also receives replies, so check both.
+- Answering a question from Telegram was NOT requested. Decide later if it is allowed. Status is read only.
+- Only one process can long-poll `getUpdates` of one bot. ralphex only sends, so there should be no conflict. Confirm it, and decide what the service does when another poller (a bot of the user) holds the bot: fail soft with a clear check line.
+- Reuse the bot of ralphex as recommended, or allow a separate bot. A shared bot also receives replies, so check both.
 - How the service starts and stays alive: reuse the user job of `watchdogjob.py`, or a second job.
 - Message text: the question title and options only, or a short summary. Decide how long it may be.
 
@@ -46,15 +52,15 @@ Missing: a message for an open question, for a done story or flow and for a prob
 - [ ] A message goes out for: a new open question, a story done, the flow done, and a problem (`failed`, a stopped conductor, a limit with no reset, a lost run that needs the user).
 - [ ] No message for routine progress lines (task done, phase start). A repeated problem gives one message, then a reminder at a set interval.
 - [ ] A restart of the service sends no event twice. It keeps a record of the sent events.
-- [ ] The user can ask for "status" from the messenger. The reply reuses the layout of "The Status of All Stories" and lists open questions. It changes nothing.
-- [ ] Providers are replaceable. Telegram is the first. A second one needs no change of the rules.
+- [ ] The user can ask for "status" in the Telegram chat. The reply reuses the layout of "The Status of All Stories" and lists open questions. It changes nothing.
+- [ ] The token and the chat id come from `notify_telegram_token` and `notify_telegram_chat` of the user-level ralphex config, with no copy. Setup needs no second entry for a user who has them.
 - [ ] The token lives only in the user-level config or the environment. It is never in a repository file, a log, a chat or a message.
 - [ ] Only an allowlisted chat or user gets a reply. Other senders get no reply.
 - [ ] The text sent to the outside holds no secret, code or diff. A test with a secret in a question title proves it.
 - [ ] It is off by default until the user sets it up.
 - [ ] Setup flow in `autopilot-setup` and a check in `AP doctor`, with an optional test message after a yes.
 - [ ] Windows, macOS and Linux work. Claude Code and Codex both work.
-- [ ] `control.md`, `notifications.md`, `monitoring.md` and the README of the plugin describe it. Tests cover the rules, the dedupe, the allowlist and the status reply, with a fake provider and no network.
+- [ ] `control.md`, `notifications.md`, `monitoring.md` and the README of the plugin describe it. Tests cover the rules, the dedupe, the allowlist and the status reply, with a fake Telegram API and no network.
 
 ## Related work
 

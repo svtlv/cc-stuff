@@ -42,8 +42,8 @@ The linked records contain the requirements, status, and owner decisions. This o
     The runner waits for a `claude -p` that does not exit. With no chat, the flow then waits with no end.
 18. [Run the side work of the user in a routed subagent](20261213-autopilot-side-work-subagents.md) (P2).
     The chat stays an orchestrator. Keep `AP route-agent` for it, or replace it, before item 39 removes that command.
-19. [Add a notification service with providers (Telegram first)](20261214-autopilot-notification-service.md) (P2).
-    A separate process sends questions, results and problems to a messenger, and answers a read-only status request.
+19. [Add a Telegram notification service](20261214-autopilot-notification-service.md) (P2).
+    A separate process sends questions, results and problems through a Telegram bot, as ralphex does, and answers a read-only status request.
 
 ## Next: remaining P3 work (`worth: yes`)
 
