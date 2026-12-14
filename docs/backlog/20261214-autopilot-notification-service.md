@@ -20,7 +20,7 @@ flow files + question queue ──► service (own process) ──► provider �
 
 ## Evidence
 
-Seen on 2026-12-13 and 2026-12-14 in the flow `flow-20261213-093002-6bc7` (autopilot 2.2.0). Each plan question showed only in the chat. The host push tool answered "Mobile push not sent (Remote Control inactive)" each time. The recommended answer was taken after 30 minutes. A user away from the terminal did not learn of the question.
+Seen on 2026-12-13 and 2026-12-14 in the flow `flow-20261213-093002-6bc7` (autopilot 2.2.0). Each plan question showed only in the chat. The host push tool answered "Mobile push not sent (Remote Control inactive)" each time. The queue takes the recommended answer after 30 minutes. The user was at the terminal and replied in time. A user away from it would not learn of the question.
 
 What exists today:
 
