@@ -9,12 +9,12 @@ priority: P2
 
 ## Goal
 
-Owner decision of 2026-12-14: Telegram only, and the same principle as ralphex. The user creates a bot. Autopilot sends messages through the Telegram Bot API with a bot token and a chat id from the user-level config. A separate service, like the watchdog, does it. It reports an open question, finished work (a story, the flow) and a problem. The user can ask it, in the same chat, for the state of the flow and the status of the stories. Other messengers (WhatsApp and others) are out of scope.
+Owner decision of 2026-12-14: Telegram only, and the same principle as ralphex. The user creates a bot. Autopilot sends messages through the Telegram Bot API with a bot token and a chat id from the user-level config. A separate service, like the watchdog, does it. It reports an open question, finished work (a story, the flow) and a problem. The user can send the bot command `/status` in the same chat to get the state of the flow and the status of the stories. Other messengers (WhatsApp and others) are out of scope.
 
 ```
 flow files + question queue ──► service (own process) ──► Telegram Bot API ──► chat of the user
    (read only)                      ▲  rules, dedupe        sendMessage
-                                    └── "status" from the allowlisted chat (getUpdates)
+                                    └── /status from the allowlisted chat (getUpdates)
 ```
 **Note:** the service only reads the flow state. It never stops or delays a flow.
 
@@ -42,6 +42,7 @@ Missing: a Telegram message for an open question, for a done story or flow and f
 
 - Answering a question from Telegram was NOT requested. Decide later if it is allowed. Status is read only.
 - Only one process can long-poll `getUpdates` of one bot. ralphex only sends, so there should be no conflict. Confirm it, and decide what the service does when another poller (a bot of the user) holds the bot: fail soft with a clear check line.
+- `setMyCommands` replaces the command list of a bot for its scope. On a bot shared with another program, use a scope of only this chat, or do not register.
 - Reuse the bot of ralphex as recommended, or allow a separate bot. A shared bot also receives replies, so check both.
 - How the service starts and stays alive: reuse the user job of `watchdogjob.py`, or a second job.
 - Message text: the question title and options only, or a short summary. Decide how long it may be.
@@ -52,7 +53,10 @@ Missing: a Telegram message for an open question, for a done story or flow and f
 - [ ] A message goes out for: a new open question, a story done, the flow done, and a problem (`failed`, a stopped conductor, a limit with no reset, a lost run that needs the user).
 - [ ] No message for routine progress lines (task done, phase start). A repeated problem gives one message, then a reminder at a set interval.
 - [ ] A restart of the service sends no event twice. It keeps a record of the sent events.
-- [ ] The user can ask for "status" in the Telegram chat. The reply reuses the layout of "The Status of All Stories" and lists open questions. It changes nothing.
+- [ ] Status is the bot command `/status`. `/status@<botname>` works too. The reply reuses the layout of "The Status of All Stories" and lists open questions. It changes nothing.
+- [ ] The service registers `/status` with the Bot API (`setMyCommands`), so it shows in the command menu of the bot.
+- [ ] Other text and unknown commands start no flow action. An unknown command from the allowlisted chat may get a one-line hint.
+- [ ] With more than one active flow, `/status` shows each one, short. With none, it says so.
 - [ ] The token and the chat id come from `notify_telegram_token` and `notify_telegram_chat` of the user-level ralphex config, with no copy. Setup needs no second entry for a user who has them.
 - [ ] The token lives only in the user-level config or the environment. It is never in a repository file, a log, a chat or a message.
 - [ ] Only an allowlisted chat or user gets a reply. Other senders get no reply.
