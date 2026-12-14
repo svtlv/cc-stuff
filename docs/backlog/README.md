@@ -4,7 +4,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 
 ## First: the autopilot CLI tool (`worth: yes`)
 
-1. [Extract the autopilot driver as a CLI tool in its own repository](20261213-autopilot-extract-the-cli-to-its-own-repository.md) (P1).
+1. [Move the Autopilot CLI and plugin to the Autopilot repository](20261213-autopilot-extract-the-cli-to-its-own-repository.md) (P1).
    The owner selected it as the next autopilot task. The skills stay here and call the installed tool.
 
 ## Next: background partner mode (`worth: yes`)
