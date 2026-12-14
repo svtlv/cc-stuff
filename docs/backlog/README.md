@@ -43,7 +43,7 @@ The linked records contain the requirements, status, and owner decisions. This o
 18. [Run the side work of the user in a routed subagent](20261213-autopilot-side-work-subagents.md) (P2).
     The chat stays an orchestrator. Keep `AP route-agent` for it, or replace it, before item 39 removes that command.
 19. [Add a Telegram notifier](20261214-autopilot-telegram-notifier.md) (P2).
-    A separate process sends questions, results and problems through a Telegram bot, as ralphex does, and answers a read-only status request.
+    A driver process like the watchdog sends questions, results and problems through a Telegram bot, as ralphex does, and answers a read-only `/status` command.
 
 ## Next: remaining P3 work (`worth: yes`)
 
