@@ -200,6 +200,12 @@ class Runner(test_autopilot.FakeProc):
         super().__init__(rc=None)
         self.first = first
 
+    def poll(self):
+        first, self.first = self.first, None
+        if first:
+            first()
+        return self.rc
+
 
 class SwitchStop(RestoreCase):
     """The inbox message of an account switch: the runner stops, the session does not end."""

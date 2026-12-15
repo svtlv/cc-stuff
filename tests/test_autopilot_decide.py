@@ -17,6 +17,8 @@ from test_autopilot_flows import FlowRepo  # noqa: E402
 from test_autopilot_questions import default_policy  # noqa: E402
 
 PLACE = 'Implement Story 1 → implement in /work/story-1'
+
+
 class Decide(FlowRepo):
     """A flow with the built-in response times; set_decide overrides the `decide` timeout."""
 

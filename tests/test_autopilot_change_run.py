@@ -28,13 +28,15 @@ import autopilot_fence  # noqa: E402,F401  (the state mirror and the watchdog ar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import (  # noqa: E402
-    changecheck, changerun, changes, common, conductrec, decide, flows, plancheck, questions,
+    changecheck, changerun, changes, common, conductrec, control, decide, flows, plancheck, questions,
     sessions, supervisor)
 import test_autopilot_change_apply as apply_tests  # noqa: E402  (no test runs twice)
 from test_autopilot_conductor_prompt import Killed  # noqa: E402
 from test_autopilot_conductor_story import PLAN_REL  # noqa: E402
 from test_autopilot_decision import died  # noqa: E402
 from test_autopilot_flows import git  # noqa: E402
+
+STOP_SESSION = control.stop_session  # the fixture replaces it with a fake
 
 OPEN = '''# Plan: Catalog
 
@@ -239,6 +241,17 @@ class RunCase(apply_tests.RouteCase):
     def why(self, cid):
         [entry] = self.flow_entries(kind='change', change=f'{self.flow}.{cid}')
         return entry['reason']
+
+    def fake_open(self, flow, sid):
+        made = super().fake_open(flow, sid)
+        wt = Path(made['worktree'])
+        if not (wt / '.git').exists():
+            git(self.repo, 'worktree', 'add', '-q', '-b', f'story/{sid}', str(wt))
+        return made
+
+    def fake_stop(self, sdir, after_task=False, **kwargs):
+        return STOP_SESSION(sdir, after_task=True, **kwargs) if after_task \
+            else super().fake_stop(sdir, **kwargs)
 
 
 class Revision(RunCase):

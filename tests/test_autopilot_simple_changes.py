@@ -32,6 +32,8 @@ from test_autopilot_simple_decide import NEW_PLAN  # noqa: E402
 START_PLAN, STOP_SESSION = plancmd.start_plan, control.stop_session  # a fixture replaces them
 CHANGE = 'Use Redis in place of the file store'
 SIMPLE = simplestory.SIMPLE_ID
+
+
 class Changes:
     """The helpers of each class: `driver_steps` is on, and the user asks for changes."""
 

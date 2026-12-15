@@ -19,6 +19,7 @@ from test_autopilot import python_tool  # noqa: E402  (also the temporary home o
 from autopilot_driver import common, doctor, wake  # noqa: E402
 from test_autopilot_flowwatch import TAB  # noqa: E402
 
+
 class FakeOrca:
     """A fake `orca` that records its arguments; it exits with `code`."""
 

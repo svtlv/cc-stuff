@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 270  # Allow time for the first test run and two retries on slow runners.
+    timeout-minutes: 75  # A file that hangs fails after 20 minutes, also in each of its two retries.
     env:
       PYTHONUTF8: '1'
     steps:

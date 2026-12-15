@@ -26,6 +26,8 @@ import test_autopilot_simple_decide as decide_tests  # noqa: E402  (no test runs
 from test_autopilot_conductor_simple import PLAN_REL  # noqa: E402
 
 HERE, WORKTREE = 'Implement in a new branch', 'Implement in a new worktree'
+
+
 def run_parser():
     parser = argparse.ArgumentParser()
     runcmd.add_parser(parser.add_subparsers(dest='cmd', required=True))

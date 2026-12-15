@@ -25,6 +25,8 @@ from test_autopilot_guard import FLOW, GONE, NEW, OLD, T  # noqa: E402
 
 LIVE = {'status': 'running', 'pid': os.getpid(), 'pid_token': common.own_token()}
 DONE = (0, json.dumps({'session': NEW}))
+
+
 class CheckCase(guards.GuardCase):
     """A state folder, and a resume child that gives DONE (self.child)."""
 

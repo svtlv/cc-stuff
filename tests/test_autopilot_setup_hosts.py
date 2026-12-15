@@ -19,6 +19,7 @@ LOGIN = {'claude': 'claude auth login', 'codex': 'codex login'}
 LOGGED_OUT = {'claude': capabilities.CLAUDE_LOGGED_OUT, 'codex': capabilities.CODEX_LOGGED_OUT}
 OTHER = {'claude': 'codex', 'codex': 'claude'}
 
+
 class OneAgentLoggedOut(DoctorCase):
     def test_the_fix_names_no_command_of_the_missing_cli(self):
         for name in ('claude', 'codex'):

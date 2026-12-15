@@ -305,6 +305,8 @@ class Advance(DecisionCase):
 
 
 PR = 'https://github.com/o/r/pull/7'
+
+
 class Checks(DecisionCase):
     """decidecheck: each outcome against the real state, through decide.advance."""
 

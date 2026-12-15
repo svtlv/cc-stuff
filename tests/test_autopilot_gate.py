@@ -279,6 +279,8 @@ class OptionalStates(GateCase):
 
 FLOW = 'flow-20261207-120000-abcd'
 OLD = '20261207-120000-plan-abcd'
+
+
 class NewWork(GateCase):
     """flow start, plan, plan-review and run refuse new work while a required item is open; work
     that exists already goes on. The launch runs up to the start of the supervisor."""

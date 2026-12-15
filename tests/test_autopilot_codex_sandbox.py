@@ -31,6 +31,8 @@ UBUNTU_FIX = [
     'sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict']
 FAILED = (1, f'starting the sandbox\n{UBUNTU_ERROR}')
 FLOW = 'flow-20261207-120000-abcd'
+
+
 def no_sandbox_state(case):
     """Each test starts with no kept result and outside a Codex sandbox or the runner image."""
     capabilities.SANDBOX_RESULTS.clear()

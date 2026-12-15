@@ -32,6 +32,8 @@ ARGS_RUNNER = textwrap.dedent('''\
     print('--- plan iteration 1 ---')
     sys.exit(0)
 ''')
+
+
 class Repo(unittest.TestCase):
     """A fresh git repository and a driver environment without global configs."""
 

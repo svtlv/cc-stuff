@@ -6,9 +6,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_fence  # noqa: E402,F401  (the state mirror is off in tests)
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 from autopilot_driver import designmove  # noqa: E402
 
-README = 'docs/designs/README.md'
+
 class Links(unittest.TestCase):
 
     OLD, NEW = 'docs/designs/20261201-a.md', 'docs/designs/completed/20261201-a.md'

@@ -15,6 +15,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 from autopilot_driver import cli, wake  # noqa: E402
 
+
 class Notify(unittest.TestCase):
     """wake.notify returns a status; `notify` prints it and exits with 0 or 1."""
 

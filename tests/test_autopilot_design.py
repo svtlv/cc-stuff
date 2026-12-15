@@ -113,6 +113,8 @@ COMPLETE = textwrap.dedent('''\
     |---|---|
     | gRPC inside | Reuse the contracts. |
 ''')
+
+
 def flat(steps):
     return [{k: v for k, v in s.items() if k != 'line'} for s in steps]
 

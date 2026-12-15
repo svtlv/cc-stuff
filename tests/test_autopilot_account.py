@@ -260,6 +260,7 @@ class ChatAccountFlow(FlowRepo):
 
 # ---- Story 6: the pending switch of a holder ----
 
+
 class SwitchCase(TempHome):
     """A holder in the state folder of the test, with a patched clock: no process, no repository."""
 
@@ -313,6 +314,7 @@ class SwitchCase(TempHome):
 
 
 # ---- Story 5, Task 4: AP quota-probe, steps 1 and 2 (no model call) ----
+
 
 def iso(seconds):
     """An ISO time stamp with milliseconds and `Z`, the form of the transcripts and rollouts."""
@@ -625,6 +627,7 @@ class QuotaProbeCommand(QuotaCase):
 
 
 # ---- Story 5, Task 5: AP quota-probe, step 3 (one cheap call) and the cache ----
+
 
 class QuotaModelCall(QuotaCase):
     """Step 3: one cheap `claude -p` call, and the cache that guards it."""

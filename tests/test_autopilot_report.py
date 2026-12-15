@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autopilot_flows import FlowRepo  # noqa: E402
 from autopilot_driver import account, chataccount, common, report, routerlog, timing  # noqa: E402
 
+
 class FlowReport(FlowRepo):
     """Report of a flow with sessions written straight into the state folder."""
 

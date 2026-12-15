@@ -191,6 +191,8 @@ OUTPUTS = {'ralphex.windows': 'ralphex v1.7.0-windows.5', 'ralphex': 'ralphex v1
            'agrouter': 'v1.0.2', 'git': 'git version 2.44.0', 'claude': '2.1.0 (Claude Code)',
            'codex': 'codex-cli 0.140.0', 'gh': 'gh version 2.60.0', 'glab': 'glab 1.50.0'}
 GITHUB = ('origin', 'https://github.com/owner/project.git')
+
+
 class ReportCase(ToolCase):
     """tools.report on a machine of temporary folders."""
 

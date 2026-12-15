@@ -24,6 +24,8 @@ SUBJECTS = {
     'run-failed': ('story', 'session'), 'ci-failed': ('story', 'pr'),
     'merge-conflict': ('story',), 'plan-change': ('story', 'file'),
 }
+
+
 def job(text='the event text', rules=(), event='plan-prompt', subject=None):
     subject = subject or {'session': 'ap-1', 'prompt': '3'}
     return decidejob.build_job('d1', 'flow-1', event, subject, text, list(rules),
@@ -54,6 +56,8 @@ DESIGN_EVENTS = ('design-prompt', 'design-format')
 STORY_EVENTS = ('plan-prompt', 'review-choice', 'run-failed', 'plan-change',  # Stories 11, 13
                 'ci-failed', 'merge-conflict')  # Story 12
 SKILL_EVENTS = DESIGN_EVENTS + STORY_EVENTS
+
+
 def subject_of(event):
     return {key: 'ap-1' if key == 'session' else '3' for key in SUBJECTS[event]}
 

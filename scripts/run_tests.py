@@ -31,7 +31,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_JOBS = 4
-LIMIT_S = 75 * 60  # a file that hangs fails with its log, before the CI job ends with no log
+LIMIT_S = 20 * 60  # a file that hangs fails with its log, before the CI job ends with no log
 # The test files (stems) that start real processes (a supervisor, a runner or a fake CLI) and wait
 # for them, kill or restart them, run end to end, or make many real Git repositories. They are slow
 # on a weak machine: the plain run skips them and CI runs them (--all). Add a new such file here.

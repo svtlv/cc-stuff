@@ -25,6 +25,8 @@ USER, LATER = conductfix.USER, conductfix.LATER
 PR = 'https://github.com/o/r/pull/7'
 RUN = '20261210-120000-run-s1'
 RETRY, STOP = conductprompt.RETRY, conductprompt.STOP
+
+
 class FixCase(fail_tests.FailCase):
     """Story 1 after its run: its checks failed, or its merge stopped on a conflict."""
 

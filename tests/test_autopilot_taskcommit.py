@@ -33,6 +33,8 @@ OPEN = """# Sample plan
 """
 TASK1_TICKED = OPEN.replace('- [ ] write the code', '- [x] write the code') \
     .replace('- [ ] write the tests', '- [x] write the tests')
+
+
 def git(where, *argv):
     out = subprocess.run(
         ['git', '-c', 'user.name=Tester', '-c', 'user.email=tester@example.com',

@@ -57,6 +57,8 @@ FILLED = {
     'webhook': {'notify_webhook_urls': HOOK},
     'custom': {'notify_custom_script': 'send.sh'},
 }
+
+
 def lines_of(channel, drop=()):
     return ''.join(f'{k} = {v}\n' for k, v in FILLED[channel].items() if k not in drop)
 

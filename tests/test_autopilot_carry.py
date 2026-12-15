@@ -22,6 +22,8 @@ from autopilot_driver import account, common, quotadisk, sessioncarry  # noqa: E
 START = 1_700_000_000
 ID_A = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
 ID_B = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+
+
 def write(path, text, at=START + 60):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')

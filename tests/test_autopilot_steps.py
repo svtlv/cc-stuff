@@ -166,6 +166,8 @@ if args[:2] == ['mr', 'update'] and '--ready' in args:
     sys.exit(0)
 sys.exit(2)
 '''
+
+
 class Interrupted(Exception):
     """A design merge killed at one point."""
 

@@ -12,10 +12,17 @@ sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
 import test_autopilot_gate  # noqa: E402
 from autopilot_driver import report, sessions  # noqa: E402
 
+
 class RunnerVersion(test_autopilot_gate.DoctorCase):
     """`doctor` with the runner version of RUNNER."""
 
     RUNNER = 'ralphex v1.7.0-windows.5'
+
+    def tool_info(self, name):
+        info = super().tool_info(name)
+        if info['path'] and Path(info['path']).name.startswith('ralphex'):
+            info['version'] = self.RUNNER
+        return info
 
 
 class DoctorReviewResume(RunnerVersion):

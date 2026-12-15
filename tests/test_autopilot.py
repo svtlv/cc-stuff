@@ -961,6 +961,7 @@ class StepsSummary(unittest.TestCase):
         self.assertTrue(long.endswith('...') and len(long) <= 70 and ' ' in long[-12:], long)
         self.assertTrue(events.steps_summary(steps).endswith('(+1 more)'))
 
+
 class ToolUpdates(unittest.TestCase):
     """Newer runner and router releases offered at the start, looked up once a day."""
 
@@ -1245,6 +1246,8 @@ if __name__ == '__main__':
 DRAFT_MENU = ('\n━━━ Plan Draft ━━━\n# Plan: cache\n### Task 1: add\n- [ ] do it\n━━━━━━━━━━\n'
               'Review the plan draft\n  1) Accept\n  2) Revise\n  3) Interactive review\n'
               '  4) Reject\nEnter number (1-4): ')
+
+
 class FakeProc:
     def __init__(self, rc=0):
         self.pid, self.rc = 0, rc

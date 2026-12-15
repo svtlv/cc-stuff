@@ -30,6 +30,8 @@ from test_autopilot_recover import Recover  # noqa: E402
 START = 1_800_000_000.0
 # the words of one host: no text of the driver that each host gets may need them
 HOST_TOOLS = r'SendMessage|AskUserQuestion|PushNotification|Cron(Create|Delete)|run_in_background'
+
+
 class HostCase(NudgeBase, Recover):
     """A flow that the chat of one host started in a plain terminal: no tab, no Orca."""
 

@@ -44,6 +44,8 @@ SESSION_VARS = {
     'GEMINI_CLI': '1',
     'OPENCODE': '1',
 }
+
+
 class CleanEnvironment(unittest.TestCase):
     def test_a_token_login_leaves_no_session_variable_and_names_the_kept_value(self):
         env = hostenv.clean_env({**SESSION_VARS, 'CLAUDE_CODE_OAUTH_TOKEN': 'tok'})
@@ -83,6 +85,9 @@ class FakeTools:
             if key in self.results:
                 return self.results[key]
         return 0, ''
+
+    def argvs(self, *prefix):
+        return [c for c in self.calls if c[:len(prefix)] == list(prefix)]
 
 
 class LaunchBase(unittest.TestCase):
@@ -294,6 +299,18 @@ class FakeSupervisor:
 
     def linger(self):
         self.calls.append('linger')
+
+    def register(self):
+        return True
+
+    def leave_worktree(self):
+        self.left_after = list(self.calls)
+
+    def event(self, kind, **data):
+        self.events.append((kind, data))
+
+    def remove_runner_folder(self):
+        self.removed_after = list(self.calls)
 
 
 class FakeGuard:
@@ -601,7 +618,6 @@ class Helpers(unittest.TestCase):
                     unittest.mock.patch.object(common, 'WINDOWS', windows), \
                     unittest.mock.patch.object(sys, 'platform', platform):
                 self.assertEqual(jobs.system(), expected)
-
 
 
 class ProbeBase(unittest.TestCase):

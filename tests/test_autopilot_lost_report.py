@@ -101,6 +101,9 @@ class WatchStatus(LostCase):
 class RunHooks(LostCase):
     """The hooks for a session outside a flow with flow.json."""
 
+    def new_session(self, sid, st, **meta):
+        return super().new_session(sid, st, owner='chat-1', **meta)
+
     def test_the_open_limit(self):
         self.session(limit=True)
         self.assertRegex(self.hook(), rf'\(last write {STAMP}; {LIMIT_RE}\)')

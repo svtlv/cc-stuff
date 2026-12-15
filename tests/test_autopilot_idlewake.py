@@ -20,6 +20,8 @@ from test_autopilot_flowwatch import FlowState  # noqa: E402
 MIN, HOUR, DAY = 60, 3600, 24 * 3600
 CHECK = watchdog.CHECK_S
 CLAUDE, CODEX = 'https://api.anthropic.com', 'https://api.openai.com'
+
+
 class IdleCase(FlowState):
     """A flow, a clock (self.t), the network check (self.online) and the lines (self.sent)."""
 

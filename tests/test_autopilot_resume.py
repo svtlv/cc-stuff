@@ -49,6 +49,8 @@ if os.environ.get('FAKE_ASK'):
         fh.write(line.strip() + '\\n')
 time.sleep(600)
 """
+
+
 class ResumeCase(kill.KillCase):
     """A lost session with a live runner and an open question, in a temporary state folder."""
 
