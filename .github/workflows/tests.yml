@@ -40,6 +40,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version-file: .python-version
+      - name: Put the temporary files on the fast disk of Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir -p /d/t && printf 'TEMP=D:\\t\nTMP=D:\\t\n' >> "$GITHUB_ENV"
       - name: Validate plugins
         run: python scripts/validate_plugins.py
       - name: Run all tests
