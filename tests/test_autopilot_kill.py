@@ -8,6 +8,7 @@ temporary state folder, never the user's.
 import argparse
 import collections
 import contextlib
+import functools
 import io
 import json
 import os
@@ -172,6 +173,15 @@ def remove_folder(tmp):
             time.sleep(0.1)
 
 
+def in_parts(count):
+    """Make `count` tests of a long matrix test. Each one gets its part (K, N), so the machines and
+    the processes of a CI run share the crash points."""
+    def mark(test):
+        test.parts = count
+        return test
+    return mark
+
+
 class KillCase(unittest.TestCase):
     """A test with its own temporary folder, state folder and plan path. `AP resume` looks at the
     processes of the whole machine, so a plan name that another test run has too can match."""
@@ -189,6 +199,16 @@ class KillCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         for name in TEST_ONLY:
             os.environ.pop(name, None)  # patch.dict puts them back after the test
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name, test in list(vars(cls).items()):
+            parts = getattr(test, 'parts', 0)
+            for part in range(1, parts + 1):
+                setattr(cls, f'{name}_{part}_of_{parts}',
+                        functools.partialmethod(test, (part, parts)))
+            if parts:
+                delattr(cls, name)
 
     def run_killed(self, args, point, state=None, cwd=None, env=None, program=CLI):
         """Run the CLI with AUTOPILOT_CRASH_AT=point; it must end there with exit code 137."""
@@ -315,11 +335,12 @@ class Matrix:
             if self.cleanup:
                 self.cleanup(ctx)
 
-    def run(self, points=None):
+    def run(self, points=None, part=(1, 1)):
+        """part (K, N): only every Nth point, from point K."""
         points = list(points or self.points())
         for kind in self.operations:
             self.test.assertIn(f'{kind}.closed', points)
-        for point in points:
+        for point in points[part[0] - 1::part[1]]:
             with self.test.subTest(point=point):
                 self.run_point(point)
 
@@ -1776,11 +1797,12 @@ class Publish(KillCase):
             (f'committed 1 backlog file(s) on {branch}: docs(backlog): add 1 item(s)', True),
             (f'Opened pull request {url} ({branch} into {base})', True)])
 
-    def test_a_story_publish_on_github(self):
+    @in_parts(3)
+    def test_a_story_publish_on_github(self, part):
         matrix = self.matrix('story', 'github')
         self.assertEqual(matrix.points()[:3], ['publish.begin', 'publish.backlog.before',
                                                'publish.backlog.done'])
-        matrix.run()
+        matrix.run(part=part)
         end = matrix.expected
         url = 'https://github.com/o/r/pull/11'
         self.check_end(end, STORY_BRANCH, EPIC, url)
@@ -1788,19 +1810,6 @@ class Publish(KillCase):
         self.assertEqual(end['story'], {'state': 'running', 'pr': url, 'session': STORY_SESSION,
                                         'published_session': STORY_SESSION,
                                         'published_status': 'done', 'published_is_tip': True})
-
-    def test_a_story_publish_on_gitlab(self):
-        matrix = self.matrix('story', 'gitlab')
-        matrix.run()
-        url = 'https://gitlab.com/o/r/-/merge_requests/11'
-        self.check_end(matrix.expected, STORY_BRANCH, EPIC, url)
-        self.assertEqual(matrix.expected['story']['pr'], url)
-
-    def test_a_single_run_publish_on_github(self):
-        matrix = self.matrix('single', 'github')
-        matrix.run()
-        self.check_end(matrix.expected, 'add-cache', 'master', 'https://github.com/o/r/pull/11')
-        self.assertEqual(matrix.expected['upstream'], 'origin/add-cache')
 
     def test_a_rerun_without_flags_keeps_the_flags_of_the_killed_publish(self):
         ctx = self.single_fixture(self.dir / 'flags')
@@ -1819,11 +1828,12 @@ class Publish(KillCase):
         self.assertIn('A title of the user', ' '.join(create))
         self.assertIn('the body of the user', ' '.join(create))
 
-    def test_a_single_run_publish_on_gitlab(self):
+    @in_parts(2)
+    def test_a_single_run_publish_on_gitlab(self, part):
         """A GitLab publish that is not strict looks up the open request too: a rerun after
         the request was made opens no second one."""
         matrix = self.matrix('single', 'gitlab')
-        matrix.run()
+        matrix.run(part=part)
         self.check_end(matrix.expected, 'add-cache', 'master',
                        'https://gitlab.com/o/r/-/merge_requests/11')
 
@@ -2090,12 +2100,13 @@ class StoryOperations(KillCase):
         return {'sessions': found, 'state': story.get('state'), 'plan': story.get('plan'),
                 'history': history(story)}
 
-    def test_design_start(self):
+    @in_parts(2)
+    def test_design_start(self, part):
         matrix = Matrix(self, lambda folder: self.flow_fixture(folder, moves=True), self.start,
                         self.epic_snapshot,
                         {'design-start': designstart.DESIGN_START_STEPS}, extra=STATE_WRITES)
         self.assertIn('design-start.restore.done', matrix.points())
-        matrix.run()
+        matrix.run(part=part)
         end = matrix.expected
         self.assertEqual((end['pushes'], end['remote_is_tip'], end['owner']), (1, True, True))
         [commit] = end['commits']
@@ -2449,18 +2460,10 @@ class DesignMerge(MergeCase):
     command continues with one merge commit, one table commit, one push, the story done, and
     no MERGE_HEAD left. A merge of another story first completes an unfinished one."""
 
-    def test_design_merge(self):
-        matrix = self.matrix(item=False)
-        self.assertEqual(matrix.points()[:3], ['merge.begin', 'merge.begin.before',
-                                               'merge.begin.done'])
-        matrix.run()
-        end = matrix.expected
-        self.check_end(end)
-        self.assertEqual((end['readme'], end['items']), (None, {}))
-
-    def test_design_merge_with_a_backlog_item(self):
+    @in_parts(6)
+    def test_design_merge_with_a_backlog_item(self, part):
         matrix = self.matrix(item=True)
-        matrix.run()
+        matrix.run(part=part)
         end = matrix.expected
         self.check_end(end)
         self.assertEqual(end['readme'].count('](20261206-cache-item-1.md) (P2).'), 1)

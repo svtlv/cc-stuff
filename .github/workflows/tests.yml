@@ -23,14 +23,8 @@ jobs:
         include:
           - {os: ubuntu-latest, part: 1/1}
           - {os: macos-latest, part: 1/1}
-          - {os: windows-latest, part: 1/8}
-          - {os: windows-latest, part: 2/8}
-          - {os: windows-latest, part: 3/8}
-          - {os: windows-latest, part: 4/8}
-          - {os: windows-latest, part: 5/8}
-          - {os: windows-latest, part: 6/8}
-          - {os: windows-latest, part: 7/8}
-          - {os: windows-latest, part: 8/8}
+          - {os: windows-latest, part: 1/2}
+          - {os: windows-latest, part: 2/2}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 270  # Allow time for the first test run and two retries on slow runners.
     env:

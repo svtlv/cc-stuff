@@ -277,6 +277,17 @@ class RunTests(unittest.TestCase):
                          dict.fromkeys(('test_one', 'test_two', 'test_three', 'test_four',
                                         'test_five', 'test_six'), 1))
 
+    def test_the_processes_of_a_split_file_share_its_tests_also_in_a_part(self):
+        self.write_good()
+        with mock.patch.object(run_tests, 'SPLIT', {'test_alpha': 2}):
+            for part in '12':
+                code, out = self.call('--shard', f'{part}/2')
+                self.assertEqual(code, 0, out)
+                self.assertIn('test_alpha.py (2 of 2)', out)
+        self.assertEqual(Counter(r['id'].rsplit('.', 1)[1] for r in self.ran()),
+                         dict.fromkeys(('test_one', 'test_two', 'test_three', 'test_four',
+                                        'test_five', 'test_six'), 1))
+
     def test_a_retry_in_a_part_runs_the_tests_that_failed(self):
         self.write(recorded=RECORDED, test_retry=RETRY)
         for part in '12':
@@ -313,7 +324,7 @@ class RunTests(unittest.TestCase):
         self.assertLessEqual(flags, set(re.findall(r'--[a-z][a-z-]*', out.getvalue())))
 
     def test_each_alone_class_of_this_repository_exists(self):
-        self.assertIn('test_autopilot_flowwatch.LongCommands', run_tests.ALONE)
+        self.assertIn('test_run_tests.RunTests', run_tests.ALONE)
         for name in run_tests.ALONE:
             with self.subTest(name=name):
                 module, cls = name.split('.')
@@ -322,7 +333,7 @@ class RunTests(unittest.TestCase):
 
     def test_each_integration_name_is_a_test_file(self):
         self.assertEqual(len(set(run_tests.INTEGRATION)), len(run_tests.INTEGRATION))
-        for name in run_tests.INTEGRATION:
+        for name in (*run_tests.INTEGRATION, *run_tests.SPLIT):
             with self.subTest(name=name):
                 self.assertTrue((ROOT / 'tests' / f'{name}.py').is_file())
 

@@ -43,7 +43,6 @@ INTEGRATION = (
     'test_autopilot_conductor_end_git',
     'test_autopilot_conductor_kill',  # kills real conductors, then the watchdog pass restarts them
     'test_autopilot_conductor_simple_kill',  # starts real conductors and kills them
-    'test_autopilot_conductor_simple_proc',  # starts a real conductor or runner and waits for it
     'test_autopilot_decision_kill',  # starts real supervisors and kills them
     'test_autopilot_designmove',  # a real Git repository for each test
     'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh
@@ -57,21 +56,19 @@ INTEGRATION = (
     'test_autopilot_recover',  # real operations that are killed, then recovered
     'test_autopilot_resume',  # restarts real sessions with a fake runner
     'test_autopilot_resume_kill',  # kills a supervisor, then resumes its session
-    # starts a real conductor or runner and waits for it: a kill in a publish, then a restart
-    'test_autopilot_simple_run_proc',
     # end to end with real Git, a fake runner and a fake gh, like test_autopilot_e2e
     'test_autopilot_simple_scenario',
     'test_autopilot_steps',  # many real Git repositories, worktrees and merges
-    'test_autopilot_switch_run',  # an account switch under a real supervisor
     'test_autopilot_wake',  # real driver processes that are killed at a wake
     'test_autopilot_wake_e2e',  # the orchestrator and workers end to end, with kills
     'test_autopilot_watchdog_kill',  # a killed supervisor, then a real watchdog check
     'test_autopilot_wrapper',  # runs the generated wrappers with a fake agrouter CLI
 )
+# The files (stems) whose tests take much longer than those of all other files: the number of
+# processes that share the tests of each one.
+SPLIT = {'test_autopilot_kill': 4}
 # the test classes (module.Class) that run after all other tests, one at a time
 ALONE = (
-    # a lease that a thread must renew within 1.5 s: a busy machine can stop the thread for longer
-    'test_autopilot_flowwatch.LongCommands',
     # a child process must print its line within 3 s: on a busy machine Python can start later
     'test_run_tests.RunTests',
 )
@@ -280,12 +277,24 @@ class Run:
                 yield Job(f'{outcome.job.file.name} {short}', outcome.job.file, only=(name,),
                           shard=self.shard)
 
+    def file_jobs(self, file):
+        """One job for a file, or one for each process of a SPLIT file: a part of this part."""
+        processes = SPLIT.get(file.stem, 1)
+        part, parts = self.shard or (1, 1)
+        for at in range(processes):
+            name = f'{file.name} ({at + 1} of {processes})' if processes > 1 else file.name
+            shard = (part + parts * at, parts * processes) if processes > 1 else self.shard
+            yield Job(name, file, skip=self.alone(file), shard=shard)
+
     def all(self, by_class):
-        # the largest files start first, so none of them runs on when all others are done
-        files = sorted(self.files, key=lambda f: f.stat().st_size, reverse=True)
-        jobs = [Job(f.name, f, skip=self.alone(f), shard=self.shard) for f in files]
+        # the slow and large files start first, so none of them runs on when all others are done
+        files = sorted(self.files, key=lambda f: (f.stem in SPLIT, f.stem in INTEGRATION,
+                                                  f.stat().st_size), reverse=True)
         if by_class:
-            jobs = list(self.class_jobs(jobs))
+            jobs = list(self.class_jobs([Job(f.name, f, skip=self.alone(f), shard=self.shard)
+                                         for f in files]))
+        else:
+            jobs = [job for f in files for job in self.file_jobs(f)]
         self.run_jobs(jobs)
         self.run_jobs([Job(f'{name} (alone)', file, only=(name,), shard=self.shard)
                        for file in self.files for name in self.alone(file)], alone=True)

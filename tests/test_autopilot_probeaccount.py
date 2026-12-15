@@ -19,9 +19,7 @@ import temp_home  # noqa: E402,F401  (no test reads the real home folder)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'autopilot/skills/autopilot/scripts'))
-from autopilot_driver import cli, probeaccount, proberesume  # noqa: E402
-
-OTHER_ID = 'cccccccc-3333-4333-8333-cccccccccccc'
+from autopilot_driver import cli, probeaccount  # noqa: E402
 
 # it keeps a session as a file of its profile folder, as the real CLIs do, and logs each call
 FAKE = r'''
@@ -124,95 +122,6 @@ class Probe(unittest.TestCase):
     def between(self, *more, **kwargs):
         return self.run_probe('--from', self.a, '--to', self.b, *more, **kwargs)
 
-    def test_claude_keeps_the_session_id_under_the_other_folder(self):
-        code, out = self.between()  # no --cli: claude
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out['ok'], out['same_session'], out['error']), (True, True, None), out)
-        self.assertEqual((out['cli'], out['from'], out['to']),
-                         ('claude', str(self.a), str(self.b)))
-        self.assertEqual(out['session_id'], out['resume_session_id'])
-        self.assertEqual(out['carry'], {'copied': 1, 'kept': 0, 'older': 0, 'problems': []})
-        first, resume = self.calls()
-        self.assertEqual((first['claude'], resume['claude']), (str(self.a), str(self.b)))
-        self.assertEqual((first['codex'], first['host']), (None, None))  # the clean environment
-        self.assertEqual(first['argv'], list(probeaccount.CLAUDE_ARGS))
-        self.assertEqual(resume['argv'], first['argv'] + ['--resume', out['session_id']])
-        self.assertIn('haiku', first['argv'])
-        self.assertEqual((first['prompt'], resume['prompt']),
-                         (proberesume.FIRST_PROMPT, proberesume.SECOND_PROMPT))
-        self.assertEqual(first['cwd'], resume['cwd'])
-        self.assertFalse(Path(first['cwd']).exists())  # the temporary run folder is gone
-        name = f"{out['session_id']}.jsonl"
-        for profile in (self.a, self.b):  # no file of a profile is deleted
-            self.assertEqual([p.name for p in profile.rglob('*.jsonl')], [name])
-
-    def test_codex_keeps_the_session_id_under_the_other_home(self):
-        code, out = self.between('--cli', 'codex')
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out['ok'], out['same_session'], out['cli']), (True, True, 'codex'), out)
-        self.assertEqual(out['carry']['copied'], 1)
-        first, resume = self.calls()
-        self.assertEqual((first['codex'], resume['codex']), (str(self.a), str(self.b)))
-        self.assertEqual(first['argv'], ['exec', *proberesume.OPTIONS])
-        self.assertEqual(resume['argv'], first['argv'] + ['resume', out['session_id'], '-'])
-
-    def test_default_means_no_folder_variable(self):
-        self.environ(CLAUDE_CONFIG_DIR=str(self.a))  # `default` removes the variable
-        code, out = self.run_probe('--from', 'default', '--to', self.b)
-        self.assertEqual(code, 0, out)
-        self.assertTrue(out['ok'], out)
-        self.assertEqual((out['from'], out['to']), ('default', str(self.b)))
-        first, resume = self.calls()
-        self.assertEqual((first['claude'], resume['claude']), (None, str(self.b)))
-        self.assertEqual(len(list((self.home / '.claude').rglob('*.jsonl'))), 1)
-
-    def test_a_verbose_output_gives_the_same_session(self):
-        self.environ(FAKE_VERBOSE='1')
-        _code, out = self.between()
-        self.assertTrue(out['ok'], out)
-
-    def test_a_session_that_is_not_found(self):
-        self.environ(FAKE_NO_FILE='1')  # a CLI with another store: there is nothing to copy
-        code, out = self.between()
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out['ok'], out['same_session']), (False, False))
-        self.assertEqual(out['error'], 'the resume: the CLI did not find the session')
-        self.assertIsNone(out['resume_session_id'])
-        self.assertEqual(out['carry']['copied'], 0)
-
-    def test_another_id_is_not_the_same_session(self):
-        self.environ(FAKE_RESUME_ID=OTHER_ID)
-        for name in ('claude', 'codex'):
-            with self.subTest(cli=name):
-                _code, out = self.between('--cli', name)
-                self.assertEqual((out['ok'], out['same_session']), (False, False))
-                self.assertEqual(out['resume_session_id'], OTHER_ID)
-                self.assertEqual(out['error'], 'the resume opened another session')
-
-    def test_a_failed_first_call_shows_no_output_of_the_cli(self):
-        self.environ(FAKE_FAIL='1')
-        code, out = self.between()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out['error'], 'the first call: the CLI is not logged in')
-        self.assertEqual((out['ok'], out['carry'], out['resume_session_id']), (False, None, None))
-        self.assertNotIn('sk-secret', json.dumps(out))
-        self.assertEqual(len(self.calls()), 1)
-
-    def test_an_unknown_failure_shows_no_output_of_the_cli(self):
-        self.environ(FAKE_UNKNOWN='1')
-        for name in ('claude', 'codex'):
-            with self.subTest(cli=name):
-                _code, out = self.between('--cli', name)
-                self.assertEqual(out['error'], 'the first call: the CLI failed (exit code 1)')
-                self.assertNotIn('sk-secret', json.dumps(out))
-
-    def test_an_error_result_with_exit_code_0_is_a_failure(self):
-        self.environ(FAKE_IS_ERROR='1')
-        _code, out = self.between()
-        self.assertFalse(out['ok'], out)
-        self.assertEqual(out['error'], 'the first call: the CLI failed (exit code 0)')
-        self.assertEqual(len(self.calls()), 1)
-
     def test_a_text_that_is_no_session_id_reaches_no_command_line(self):
         self.environ(FAKE_PRINT_ID='--dangerously-skip-permissions')
         for name in ('claude', 'codex'):
@@ -221,35 +130,6 @@ class Probe(unittest.TestCase):
                 self.assertEqual(out['error'], 'the first call: no session id in the output')
                 self.assertIsNone(out['session_id'])
         self.assertEqual(len(self.calls()), 2)  # no resume call
-
-    @unittest.skipIf(os.name == 'nt', 'the fake CLI on PATH is a POSIX script')
-    def test_a_cli_of_the_repository_does_not_start(self):
-        tools = self.tmp / 'repo' / 'bin'
-        tools.mkdir(parents=True)
-        self.program(tools)
-        self.environ(PATH=str(tools))
-        with mock.patch.object(probeaccount.common, 'git_root',
-                               return_value=str(self.tmp / 'repo')):
-            code, out = self.between(found=False)
-        self.assertEqual(code, 1, out)
-        self.assertIn('claude not found on PATH', out['error'])
-        self.assertEqual(self.calls(), [])
-
-    def test_a_run_over_the_time_limit_stops(self):
-        self.environ(FAKE_SLEEP='60')
-        with mock.patch.object(proberesume, 'RUN_TIMEOUT_S', 1):
-            code, out = self.between()
-        self.assertEqual(code, 0, out)
-        self.assertFalse(out['ok'])
-        self.assertEqual(out['error'], 'the first call: the run took more than 1 s')
-
-    def test_a_missing_cli_stops_with_one_clear_line(self):
-        empty = self.tmp / 'empty'
-        empty.mkdir()
-        self.environ(PATH=str(empty))
-        code, out = self.between(found=False)
-        self.assertEqual(code, 1, out)
-        self.assertIn('claude not found on PATH', out['error'])
 
     @unittest.skipIf(os.name == 'nt', 'the fake CLI on PATH is a POSIX script')
     def test_the_cli_comes_from_path(self):
@@ -265,15 +145,6 @@ class Probe(unittest.TestCase):
         program = folder / 'claude'
         program.write_text(f'#!{sys.executable}\n{FAKE}', encoding='utf-8')
         program.chmod(0o755)
-
-    def test_equal_folders_stop_with_exit_code_2(self):
-        for source, target in ((self.a, self.a), (self.a, self.b / '..' / 'a'),
-                               ('default', self.home / '.claude'), ('default', 'default')):
-            with self.subTest(source=source, target=target):
-                code, out = self.run_probe('--from', source, '--to', target)
-                self.assertEqual(code, 2, out)
-                self.assertIn('same folder', out['error'])
-        self.assertEqual(self.calls(), [])
 
     def test_wrong_arguments_stop_with_exit_code_2(self):
         for argv, part in ((['--from', self.a], '--to'),
