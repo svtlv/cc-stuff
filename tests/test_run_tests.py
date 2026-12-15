@@ -307,10 +307,7 @@ class RunTests(unittest.TestCase):
 
     def test_ci_and_the_repository_rules_name_the_script(self):
         workflow = (ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8')
-        self.assertIn('run: python scripts/run_tests.py --all --retries 2 --shard ${{ matrix.part }}\n',
-                      workflow)
-        windows = re.findall(r'\{os: windows-latest, part: (\d+)/(\d+)\}', workflow)
-        self.assertEqual(windows, [(str(n), str(len(windows))) for n in range(1, len(windows) + 1)])
+        self.assertIn('run: python scripts/run_tests.py --all --retries 2\n', workflow)
         rules = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         body = rules.split('\n## Running the Tests\n', 1)[1].split('\n## ', 1)[0]
         for text in ('python3 scripts/run_tests.py ', 'the CI command', '--integration', '--all', '`ALONE`',
