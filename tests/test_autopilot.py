@@ -3848,7 +3848,7 @@ class DesignContract(unittest.TestCase):
                          ('draft', 'design', 3600, 900, str(problems.resolve())))
         shown = self.drive('question', 'shown', q['qid'])
         self.assertIn(f'Draft: {draft}', shown['text'])
-        self.assertIn(f'Details: {problems}', shown['text'])
+        self.assertIn(f'Details: {problems.resolve()}', shown['text'])
         got = self.drive('question', 'answer', q['qid'], '--action', 'revise', '--text',
                          'name the files', '--by', 'user')
         self.assertEqual((got['state'], got['sent']), ('answered', True))
