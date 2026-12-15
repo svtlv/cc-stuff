@@ -1,0 +1,4 @@
+[run]
+patch = _exit
+source = ${GITHUB_WORKSPACE-.}/autopilot
+disable_warnings = no-data-collected, module-not-measured, module-not-imported, already-imported, couldnt-parse

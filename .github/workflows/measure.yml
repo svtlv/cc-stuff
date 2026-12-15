@@ -1,0 +1,72 @@
+name: Measure
+on:
+  push:
+    branches: [fix/autopilot-2-2-1-repository-classifier-url]
+permissions:
+  contents: read
+jobs:
+  cov:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - run: pip install coverage && python .github/measure/install.py "$RUNNER_TEMP/out" cov
+      - run: python scripts/run_tests.py --all --retries 2 --shard ${{ matrix.part }}/4
+        continue-on-error: true
+      - run: rm "$(python -c 'import ap_measure; print(ap_measure.__file__)')" "$(python -c 'import site; print(site.getsitepackages()[0])')/ap_measure.pth"; cd "$RUNNER_TEMP/out" && ls | wc -l && coverage combine --data-file=all.cov . && cat times-*.jsonl > times.txt && ls -la all.cov
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cov-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/out/all.cov
+            ${{ runner.temp }}/out/times.txt
+  win:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {v: base, part: 1}
+          - {v: nofsync, part: 1}
+          - {v: drive, part: 1}
+          - {v: git, part: 1}
+          - {v: nofsync drive git, part: 1}
+          - {v: nofsync drive git, part: 2}
+          - {v: nofsync drive git, part: 3}
+          - {v: nofsync drive git, part: 4}
+          - {v: nofsync drive git, part: 5}
+          - {v: nofsync drive git, part: 6}
+          - {v: nofsync drive git, part: 7}
+          - {v: nofsync drive git, part: 8}
+    name: win ${{ matrix.part }} ${{ matrix.v }}
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version-file: .python-version
+      - run: |
+          python .github/measure/install.py "$RUNNER_TEMP/out" ${{ matrix.v }}
+          case "${{ matrix.v }}" in *drive*) mkdir -p /d/t; echo 'TEMP=D:\t' >> "$GITHUB_ENV"; echo 'TMP=D:\t' >> "$GITHUB_ENV";; esac
+          case "${{ matrix.v }}" in *git*) echo 'C:\Program Files\Git\mingw64\bin' >> "$GITHUB_PATH";; esac
+      - shell: pwsh
+        run: (Get-Command git -All).Source; Get-MpComputerStatus | Select RealTimeProtectionEnabled; python -c "import tempfile; print(tempfile.gettempdir())"
+        continue-on-error: true
+      - shell: pwsh
+        run: python scripts/run_tests.py --all --retries 2 --shard ${{ matrix.part }}/8
+        continue-on-error: true
+      - run: cat "$RUNNER_TEMP"/out/times-*.jsonl > "$RUNNER_TEMP/times.txt"; n='${{ matrix.part }}-${{ matrix.v }}'; echo "n=${n// /_}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-${{ env.n }}
+          path: ${{ runner.temp }}/times.txt
