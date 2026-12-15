@@ -210,8 +210,8 @@ class NoReferenceTellsTheChatToUseADialog(unittest.TestCase):
 
 class TheDesignReviewQuestionHasItsExplanation(unittest.TestCase):
     def test_the_orchestrator_names_the_explain_step(self):
-        body = text('orchestrator.md')
-        for part in ('explain-summarize', '--details-file', 'design-review details file',
+        body = flat('orchestrator.md')
+        for part in ('explain and summarize', '--details-file', 'design-review details file',
                      'epic-explain.md'):
             with self.subTest(part=part):
                 self.assertIn(part, body)
@@ -322,8 +322,8 @@ class TheDesignSkillExplainsTheEpic(unittest.TestCase):
         self.flat = skill_flat('autopilot-design')
 
     def test_it_names_the_explain_step_and_its_file(self):
-        for part in ('explain-summarize', '--details-file', 'epic-explain.md',
-                     'design-review details file', 'Finding explain-summarize'):
+        for part in ('explain and summarize', '--details-file', 'epic-explain.md',
+                     'design-review details file', 'Reports for the User'):
             with self.subTest(part=part):
                 self.assertIn(part, self.flat)
 
@@ -334,7 +334,7 @@ class TheDesignSkillExplainsTheEpic(unittest.TestCase):
         watch = re.sub(r'\s+', ' ', watch)
         for part in ('The conductor writes `<flow_dir>/epic-explain.md` with no model before the '
                      'design-review question', 'compact built-in report',
-                     'Show it in short form, with the file path, before the question'):
+                     'Show it in short form, with a link to the full epic, before the question'):
             with self.subTest(part=part):
                 self.assertIn(part, watch)
 
@@ -347,7 +347,7 @@ class TheDesignSkillExplainsTheEpic(unittest.TestCase):
         for part in ('epic-draft-', 'large draft round', '--approve-design'):
             with self.subTest(part=part):
                 self.assertNotIn(part, self.body)
-        self.assertIn('The chat writes no draft and no epic', self.flat)
+        self.assertIn('The runner drafts the design and writes the approved epic.', self.flat)
 
     def test_the_task_description_is_asked_in_plain_text(self):
         step1 = re.sub(r'\s+', ' ', self.body.split('## Step 1', 1)[1].split('## Step 2', 1)[0])

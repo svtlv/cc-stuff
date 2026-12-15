@@ -133,7 +133,7 @@ git('add', '-A')
 git('commit', '-qm', 'feat: add the cache')
 '''
 MODEL = f'''\
-import json, os, re, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 from pathlib import Path
 if '--version' in sys.argv:
     print('cli 0.169.0')
@@ -152,7 +152,22 @@ job = Path(path).read_text(encoding='utf-8')
 [event] = find('^- event: (.+)$', job)
 with open(os.environ['FAKE_MODEL_CALLS'], 'a', encoding='utf-8') as calls:
     calls.write(json.dumps({{'event': event, 'cwd': os.getcwd(), 'job': job}}) + '\\n')
-if event in ('plan-prompt', 'design-prompt'):  # the planner question of a session
+qid = None
+if '- review: draft' in job.splitlines():
+    [session], [prompt] = find('^- session: (.+)$', job), find('^- prompt: (.+)$', job)
+    driver = find('^- `"(.+?)" "(.+?)" answer`$', job)
+    if os.environ.get('FAKE_ROUTINE_REVIEW'):
+        subprocess.run([*driver, 'answer', session, '--prompt', prompt, '--action', 'accept',
+                        '--by', 'agent', '--reason', 'the plan follows the agreed scope'],
+                       check=True, capture_output=True)
+        outcome = 'answered'
+    else:
+        [command] = find('^- `(.+ question add --flow .+)`$', job)
+        args = shlex.split(command.replace('<N>', '1').replace('<one line>', 'confirm the scope'))
+        out = subprocess.run(args, check=True, capture_output=True, encoding='utf-8')
+        qid = json.loads(out.stdout)['qid']
+        outcome = 'asked'
+elif event in ('plan-prompt', 'design-prompt'):  # the planner question of a session
     [session], [prompt] = find('^- session: (.+)$', job), find('^- prompt: (.+)$', job)
     driver = find('^- `"(.+?)" "(.+?)" answer`$', job)
     subprocess.run([*driver, 'answer', session, '--prompt', prompt, '--choice', '2', '--by',
@@ -164,7 +179,8 @@ else:  # plan-change
         plan.write({GUIDE!r})
     outcome = 'fixed'
 [result] = find('Write exactly one JSON object to `(.+)`:$', job)
-Path(result).write_text(json.dumps({{'outcome': outcome, 'summary': 'done'}}), encoding='utf-8')
+Path(result).write_text(json.dumps(dict(outcome=outcome, summary='done',
+                                      **({{'qid': qid}} if qid else {{}}))), encoding='utf-8')
 '''
 
 
@@ -403,7 +419,8 @@ class ToTheRequest(ScenarioCase):
         self.answer(draft, '--action', 'accept')
         q = self.question()
         # the decision model answered the planner question, and the plan has its answer
-        self.assertEqual(self.decisions(), [('plan-prompt', 'settled', 'answered', ['rule'])])
+        self.assertEqual(self.decisions(), [('plan-prompt', 'settled', 'answered', ['rule']),
+                                            ('plan-prompt', 'settled', 'asked', ['rule'])])
         self.assertIn('add the store (In-memory, local)',
                       (self.repo / PLAN_REL).read_text(encoding='utf-8'))
         self.assertEqual([(e['text'], e['reason']) for e in self.log(trivial=True)], [
@@ -495,24 +512,25 @@ class BeforeTheRun(ScenarioCase):
 
 
 class NoChat(ScenarioCase):
-    """Story 14: a chat that never calls `flow next` and never answers. The conductor starts the
-    timer of each question; the flow takes each recommendation at its time and ends. The run
-    prompt with no safe answer has no recommendation: it waits until the test answers it."""
+    """Without a chat, a routine review proceeds at once and the implementation choice uses
+    its timer. The run prompt with no safe answer waits until the test answers it."""
 
     def test_each_recommendation_comes_at_its_time_and_free_text_waits(self):
         reply = Path(self.tmp.name) / 'reply.txt'
         self.env.update(AUTOPILOT_TIMEOUTS=f'draft={TIMER_S}s,decide={TIMER_S}s',
-                        FAKE_REPLY=str(reply))
+                        FAKE_REPLY=str(reply), FAKE_ROUTINE_REVIEW='1')
         self.begin()
         q = self.free_text()  # the draft and the implement question came before the run
-        self.unwatched_answers('Accept the plan draft?', simpleexplain.QUESTION)
+        self.unwatched_answers(simpleexplain.QUESTION)
         self.assert_published('worktree')  # its `flow next` is the first watch of the flow
         self.assertEqual(reply.read_text(encoding='utf-8'), REPLY)
         self.assertEqual([x['question'] for x in flows.flow_questions(self.flow)],
-                         ['Accept the plan draft?', simpleexplain.QUESTION, q['question']])
+                         [simpleexplain.QUESTION, q['question']])
+        self.assertEqual([(e['text'], e['reason']) for e in self.log(trivial=True)][-1],
+                         ('Review the plan draft → accept', 'trivial: the plan follows the agreed scope'))
         [run] = self.asked(q['question'])
         self.assertEqual((run['answer']['by'], run['answer']['text']), ('user', REPLY))
-        self.assertEqual(self.decisions(), [('plan-prompt', 'settled', 'answered', ['rule'])])
+        self.assertEqual(self.decisions(), [('plan-prompt', 'settled', 'answered', ['rule'])] * 2)
 
 
 class KeyOff(ScenarioCase):

@@ -20,7 +20,8 @@ critical prompt waits for the user.
 
 | Always critical: ask the user | Trivial: answer at once |
 |---|---|
-| The implement-or-stop decision (`decide`), unless `decide = 0` | The plan draft: accept, or revise with the gaps found |
+| The implement-or-stop decision (`decide`), unless `decide = 0` | |
+| A plan or epic review with an unresolved critical choice | A plan or epic review that follows the agreed scope and choices |
 | The architecture, the data model, a public API or a storage format | The plan review: which reviewer, which findings to apply |
 | A new dependency, a library or a service to use | A name: of a file, a class, a branch, a flag or a test |
 | Security, credentials, data loss, or changes to shared or remote state | A file location or a code style that the codebase already shows |
@@ -31,7 +32,9 @@ critical prompt waits for the user.
 | Free text without a safe default, and the plan to run (`plan_pick`) | |
 
 When in doubt, the question is critical. A trivial answer must be easy to
-change later: the user still sees the full plan at the `decide` step. With
+change later. In a flow, the conductor asks a decision model to classify the
+initial plan or epic review. For a routine review, the model applies the
+recommended action and records why. The user still sees the full plan at the `decide` step. With
 `decide = 0` there is no such step: the user sees the result in the pull
 request and the report.
 

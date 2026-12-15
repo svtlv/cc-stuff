@@ -43,6 +43,8 @@ class Event(NamedTuple):
 
 
 PROMPT_COMMANDS = ('watch-status', 'answer', 'question add', 'question list')
+DRAFT_REVIEWS = {'design-prompt': ('Accept the epic draft?', 'design'),
+                 'plan-prompt': ('Accept the plan draft?', 'draft')}
 ROUTE_TYPES = ('plan', 'run', 'review')  # the types of `AP route-agent` that a decision uses
 EVENTS = {
     'design-prompt': Event(('session', 'prompt'), ('answered', 'asked'), PROMPT_COMMANDS,
@@ -197,7 +199,10 @@ def build_job(decision, flow, event, subject, text, rules, result_path):
     rules_text = '\n'.join(f'- {line}' for line in rules) or '- (none)'
     commands = '\n'.join(f'- `{command_line(words)}`' for words in spec.commands)
     allowed = ', '.join(f'`{o}`' for o in spec.outcomes + ('gave-up',))
-    ask = question_line(decision, flow, subject)
+    ask = question_line(decision, flow, subject, event)
+    ask_details = ('Keep its question text and policy key. Give a recommendation and reason.'
+                   if draft_review(event, subject) else
+                   'Give your own question, options, recommendation and reason.')
     meanings = '\n'.join(f'- `{o}`: {MEANINGS[o]}' for o in spec.outcomes + ('gave-up',))
     body = bounded(text)
     mark = fence(body)
@@ -231,8 +236,8 @@ The decisions of the user in this flow, the newest last. Follow them.
 ## The Commands
 
 Run only these driver commands, with no other driver command. Add `--flow {flow}` where a
-command needs the flow. Answer a prompt with `--by agent`. Add a question in this form, with
-your own question, options, recommendation and reason:
+command needs the flow. Answer a prompt with `--by agent`. Add a question in this form.
+{ask_details}
 
 - `{ask}`
 
@@ -253,11 +258,17 @@ The driver checks each outcome against the real state. A wrong claim counts as `
 """
 
 
-def question_line(decision, flow, subject):
+def draft_review(event, subject):
+    """The question and policy key for a decision about an open document review."""
+    return DRAFT_REVIEWS.get(event) if subject.get('review') == 'draft' else None
+
+
+def question_line(decision, flow, subject, event=None):
     """The full `question add` command of the job. A question about the prompt of a session
     is bound to it (`--session`, `--prompt`, no `--option`): the answer goes to the runner."""
-    words = (f'question add --flow {flow} --from decision-{decision} --decision {QUESTION_KEY} '
-             '--question "<one line>"')
+    question, key = draft_review(event, subject) or ('<one line>', QUESTION_KEY)
+    words = (f'question add --flow {flow} --from decision-{decision} --decision {key} '
+             f'--question "{question}"')
     if subject.get('prompt') and subject.get('session'):
         words += f" --session {subject['session']} --prompt {subject['prompt']}"
     else:

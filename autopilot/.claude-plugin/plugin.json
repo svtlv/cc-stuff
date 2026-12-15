@@ -22,12 +22,5 @@
     "agrouter",
     "claude",
     "codex"
-  ],
-  "optionalDependencies": [
-    {
-      "name": "code-explainer",
-      "source": "https://github.com/svtlv/cc-stuff",
-      "reason": "The autopilot skills use explain-summarize as the style of each report to the user (such as the explanation of an epic or a plan, and the final report), and summarize for the pull request description."
-    }
   ]
 }

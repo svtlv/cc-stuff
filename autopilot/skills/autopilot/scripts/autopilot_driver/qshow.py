@@ -119,6 +119,8 @@ def plain_form(view, default_in_s):
     lines = [f"Question {view['qid']}: {one_line(view['question'])}"]
     lines += numbered(view.get('options'))
     lines += [recommendation_line(view), default_line(default_in_s)]
+    if view.get('edited_file'):
+        lines.append(f"Draft: {view['edited_file']}")
     if view.get('details_file'):
         lines.append(f"Details: {view['details_file']}")
     lines += [how_to_answer(view, default_in_s), waiting_label(view['from'], view.get('story')) + '.']
@@ -132,6 +134,8 @@ def open_block(view):
     if view.get('recommended'):
         lines.append(f"Recommended: {view['recommended']}")
     lines.append(default_line(view.get('default_in_s')))
+    if view.get('edited_file'):
+        lines.append(f"Draft: {view['edited_file']}")
     return '\n'.join(lines)
 
 
@@ -144,8 +148,10 @@ def prompt_form(prompt, sender, recommend=None, left_s=None, fallback=None):
     if not recommend and fallback:
         recommend = {'summary': fallback[0], 'reason': fallback[1]}
     view = {'qid': f"prompt {prompt.get('id')}", 'from': sender, 'story': None,
-            'kind': prompt.get('kind') or 'question', 'options': prompt.get('options') or [],
+            'kind': prompt.get('kind') or 'question',
+            'options': prompt.get('actions') or prompt.get('options') or [],
             'question': prompt.get('question') or prompt.get('prompt') or prompt.get('kind'),
+            'edited_file': prompt.get('edited_file'),
             'recommended': (recommend or {}).get('summary'),
             'reason': (recommend or {}).get('reason')}
     return plain_form(view, left_s if recommend else None)
@@ -235,10 +241,15 @@ def parse_reply(q, text):
     raise ReplyError(f'cannot read {reply!r} as an answer to this question')
 
 
-def unshown_warning(q, by):
+def unshown_warning(q, by, answer=None, reason=None):
     """The warning for an agent answer to a critical question that was never shown, else None."""
     seen = q.get('shown') and q.get('shown_by') != 'driver'  # a driver timer is no show
     if by != 'agent' or q.get('decision') not in CRITICAL or seen:
+        return None
+    if (q.get('kind') == 'draft' and q.get('session') and q.get('edited_file')
+            and not (q.get('from') or '').startswith('decision-')
+            and (answer or {}).get('action') in ('accept', 'revise')
+            and (reason or '').startswith('trivial: ')):
         return None
     return (f"question {q['qid']} is critical and was never shown to the user: show every "
             'critical question. Answer it by agent only when the latest message of the user '
@@ -255,5 +266,5 @@ def details_warning(path):
         why = f'the details file {path} is empty'
     else:
         return None
-    return (f'the design-review question has no explanation of the epic: {why}. Write the '
-            'explanation first (explain-summarize) and pass it with --details-file FILE')
+    return (f'the design-review question has no explanation of the epic: {why}. Explain and '
+            'summarize the epic first. Pass the explanation with --details-file FILE')

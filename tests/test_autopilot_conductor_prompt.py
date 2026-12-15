@@ -6,6 +6,7 @@ delivers the inbox with `process_inbox`. The decision model is the fake launch o
 test_autopilot_decision (`FakeLaunch` writes the decide session by hand, the test writes its end
 and its result.json), with a fake `claude` on the program lookup.
 """
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -425,7 +426,7 @@ class GaveUp(PromptCase):
 
 
 class Drafts(PromptCase):
-    """The design draft: a queue question with the `design` time and no model."""
+    """The design draft: decide whether to answer it or use the queue."""
 
     DRAFT = '# Epic\n\nThe draft of the epic.\n'
 
@@ -439,6 +440,60 @@ class Drafts(PromptCase):
                 'draft_file': str(self.sdir / 'draft.md'),
                 'edited_file': str(self.sdir / 'draft-edited.md'),
                 'problems_file': str(self.sdir / 'draft-problems.md') if problems else None}
+
+    def start_document_decision(self):
+        waiting = self.ask(self.draft_prompt(problems=False))
+        self.sup.state['repo_draft'] = {'path': waiting['edited_file']}
+        self.sup.save()
+        out = self.handle()
+        self.assertEqual(out['did'], 'decision')
+        self.assertEqual(flows.flow_questions(self.flow), [])
+        job = Path(self.decision(out['ref'])['job']).read_text(encoding='utf-8')
+        self.assertIn(f'Review file: {json.dumps(waiting["edited_file"])}', job)
+        self.assertIn('--decision design --question "Accept the epic draft?"', job)
+        return waiting, out['ref']
+
+    def test_a_routine_design_review_is_accepted_without_a_question(self):
+        waiting, ref = self.start_document_decision()
+        answers.post_answer(self.sdir, waiting, '1\n', 'accept', 'agent', 'the scope is agreed')
+        self.sup.process_inbox()
+        self.end(self.decision(ref), result={'outcome': 'answered', 'summary': 'agreed scope'})
+        self.catch_up()
+        [entry] = self.flow_entries(trivial=True)
+        self.assertEqual(entry['reason'], 'trivial: the scope is agreed')
+        self.assertEqual(flows.flow_questions(self.flow), [])
+
+    def test_a_critical_review_uses_the_design_deadline(self):
+        waiting, ref = self.start_document_decision()
+        question = questions.add(self.flow, f'decision-{ref}', 'Accept the epic draft?',
+                                 'confirm the service boundary', 'design', session=SID,
+                                 prompt=waiting['id'], recommend=1)
+        self.end(self.decision(ref), result={'outcome': 'asked', 'qid': question['qid'],
+                                             'summary': 'confirm the boundary'})
+        self.assertEqual(self.handle()['qid'], question['qid'])
+        self.assertIn(question['qid'], self.handled().values())
+        self.assertEqual(question['default_in_s'], 3600)
+
+    def test_catch_up_records_the_question_after_a_fast_reply(self):
+        waiting, ref = self.start_document_decision()
+        question = questions.add(self.flow, f'decision-{ref}', 'Accept the epic draft?',
+                                 'confirm the service boundary', 'design', session=SID,
+                                 prompt=waiting['id'], recommend=1)
+        questions.answer(question['qid'], action='reject')
+        self.sup.process_inbox()
+        self.end(self.decision(ref), result={'outcome': 'asked', 'qid': question['qid'],
+                                            'summary': 'confirm the boundary'})
+        self.catch_up()
+        self.assertIn(question['qid'], self.handled().values())
+        self.assertEqual(self.decision(ref)['outcome'], 'asked')
+
+    def test_a_review_that_gives_up_asks_about_the_document(self):
+        waiting, ref = self.start_document_decision()
+        self.assertIsNone(self.model_gives_up(ref))
+        self.assertEqual(self.handle()['did'], 'draft')
+        [question] = flows.flow_questions(self.flow)
+        self.assertEqual((question['question'], question['prompt_id']),
+                         ('Accept the epic draft?', waiting['id']))
 
     def test_the_draft_question_has_the_design_time_and_the_problems_file(self):
         w = self.ask(self.draft_prompt())

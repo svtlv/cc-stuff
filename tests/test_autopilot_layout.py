@@ -59,7 +59,7 @@ SUPERVISOR_METHODS = {
               'end_login', 'leave_login'],
     'network': ['wait_out_network', 'wait_restored_network', 'network_pause', 'give_up_network',
                 'note_progress', 'end_network'],
-    'prompts': ['send', 'detect_prompt', 'extract_draft', 'own_answer', 'handle_prompt',
+    'prompts': ['send', 'detect_prompt', 'extract_draft', 'publish_draft', 'clean_draft', 'own_answer', 'handle_prompt',
                 'review_prompt', 'review_plan_file', 'process_inbox', 'take_stop', 'take_switch',
                 'take_answer', 'queue_answer_line', 'deliver', 'set_deadline', 'check_deadline',
                 'extend_pending', 'answer_at_deadline'],
@@ -1075,14 +1075,16 @@ class AnyTerminalAndHost(unittest.TestCase):
         self.assertIn('`HOSTS` in `scripts/autopilot_driver/hostenv.py`', body)
 
 
-# each report for the user in the style of explain-summarize, with the places that make it: the path
+# each report for the user and the places that make it: the path
 # from the folder of report.md, and the part that links to the rule (None: the part before the first)
 REPORTS = {
     'Explanation of an epic (design) or a plan': (
         ('orchestrator.md', '## The Design-Review Question'),
         ('driver.md', '### The Conductor'),
         ('driver.md', '### The SIMPLE Stages'),
-        ('../../autopilot-design/SKILL.md', '## Step 2 — Watch the Design Stage')),
+        ('../../autopilot-design/SKILL.md', '## Step 2 — Watch the Design Stage'),
+        ('../../autopilot-plan/SKILL.md', '## Step 4 — Relay Until Done'),
+        ('monitoring.md', '## Unattended Defaults')),
     'Final report': (
         ('orchestrator.md', '## End the Flow'),
         ('../SKILL.md', '## Step 6 — Report'),
@@ -1119,7 +1121,7 @@ FINAL_REPORT = (
     '| When | Decision | Made by | Why | How to change it |',
     '## 2. Goal and what was done',
     '**Goal:** one or two sentences',
-    '**What was done:** the branch changes in the style of `explain-summarize`',
+    '**What was done:** explain and summarize the branch changes.',
     '### Summary',
     '### Explanation',
     '| Task | Status ✓/✗/– | What was done | Model and effort | Chosen by | Minutes | Commit |',
@@ -1189,13 +1191,12 @@ class ReportStyle(unittest.TestCase):
 
     def test_the_rule_has_the_style_and_every_report(self):
         rule = self.section('report.md', '## Reports for the User')
-        for text in ('explains something to the user has one style, in Claude Code, Codex and '
-                     'every other host', '`explain-summarize` ("Finding explain-summarize" in '
-                     '`hosts.md`', 'ASD-STE100 Simplified Technical English',
+        for text in ('Ask the host to explain and summarize the subject in plain language.',
+                     'Choosing a Skill by Its Task', 'ASD-STE100 Simplified Technical English',
                      'The content of a report stays as its file says',
                      'The length follows the size of the subject. A small report has a few bullets '
-                     'and one short explanation', 'The rule adds no new report. With `decide = 0`, '
-                     'there is still no plan explanation'):
+                     'and one short explanation', 'With `decide = 0`, skip the explanation before '
+                     'implementation. Show the draft summary if the review needs user input.'):
             with self.subTest(text=text):
                 self.assertIn(text, rule)
         table = self.table()
@@ -1203,7 +1204,7 @@ class ReportStyle(unittest.TestCase):
         for name, places in REPORTS.items():
             style, files = table[name]
             with self.subTest(report=name):
-                self.assertTrue(style.startswith('`explain-summarize`'), style)
+                self.assertTrue(style.startswith('Explain and summarize'), style)
                 self.assertEqual(set(re.findall('`([^`]+)`', files)), {path for path, _ in places})
         self.assertIn('"Decided without you" stays first', table['Final report'][0])
         for name, style in OTHER_TEXTS.items():
@@ -1249,7 +1250,7 @@ class ReportStyle(unittest.TestCase):
         self.assertIn('### Summary Short bullets, each with a link to the code. ### Explanation '
                       'A diagram of the changes, with a **Note:** under it. Then the important '
                       'parts, with links and tables.', text)
-        self.assertIn('For "what was done", use `explain-summarize` on the branch changes',
+        self.assertIn('For "what was done", explain and summarize the branch changes',
                       self.section('report.md', '## Gather'))
 
     def test_the_pull_request_description_keeps_its_format(self):
@@ -1272,8 +1273,12 @@ class ReportStyle(unittest.TestCase):
                       self.section('../SKILL.md', '## Step 5 — Watch and Relay'))
 
     def test_the_built_in_report_has_the_same_layout(self):
-        body = self.part('hosts.md', '## Finding explain-summarize')
-        self.assertIn('3. Otherwise write the compact built-in report.', body)
+        body = self.part('hosts.md', '## Choosing a Skill by Its Task')
+        self.assertIn('Call skills in the Autopilot plugin by name or follow their direct links.', body)
+        self.assertIn('For an external skill, describe the task to the host in plain language.', body)
+        self.assertIn('write the compact report below', body)
+        self.assertNotIn('code-explainer', body)
+        self.assertNotIn('SKILL.md', body)
         layout = [line.strip() for line in body.split('````')[1].splitlines() if line.strip()]
         self.assertEqual(layout, [
             'markdown', '# <plain title>', '<One or two sentences: what it is and why it matters.>',
@@ -1285,19 +1290,13 @@ class ReportStyle(unittest.TestCase):
         self.assertIn('The length follows the size of the subject: a small report has a few bullets '
                       'and one short explanation', flat)
 
-    def test_the_readme_and_the_manifest_say_what_uses_code_explainer(self):
+    def test_installation_leaves_report_skill_selection_to_the_host(self):
         readme = (ROOT / 'autopilot/README.md').read_text(encoding='utf-8')
-        row = next(x for x in readme.splitlines() if x.startswith('| [code-explainer]'))
         manifest = json.loads((ROOT / 'autopilot/.claude-plugin/plugin.json').read_text(
             encoding='utf-8'))
-        reason = next(item['reason'] for item in manifest['optionalDependencies']
-                      if item['name'] == 'code-explainer')
-        for text in (row, reason):
-            with self.subTest(text=text[:40]):
-                for part in ('style of each report', 'explain-summarize', 'final report'):
-                    self.assertIn(part, text)
-        self.assertIn('built-in report with the same layout', row)
-        self.assertNotIn('for plan reports', readme)
+        dependencies = {item['name'] for item in manifest.get('optionalDependencies', [])}
+        self.assertNotIn('code-explainer', dependencies)
+        self.assertNotIn('code-explainer', readme)
 
 
 class InstallDocWindowsRows(unittest.TestCase):
@@ -1473,7 +1472,7 @@ class DesignSkillDocs(unittest.TestCase):
                      '`AP change add`', 'The conductor writes `<flow_dir>/epic-explain.md`'):
             with self.subTest(watch=part):
                 self.assertIn(part, watch)
-        self.assertIn('The chat writes no draft and no epic', skill)
+        self.assertIn('The runner drafts the design and writes the approved epic.', skill)
 
     def test_the_paths_table_names_files_that_exist(self):
         paths = self.text('SKILL.md').split('\n## Paths\n', 1)[1].split('\n## ', 1)[0]

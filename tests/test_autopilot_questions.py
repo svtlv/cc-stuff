@@ -1475,6 +1475,23 @@ class UnshownCriticalAnswers(Queue):
                 self.assertNotIn('warning', out)
         self.assertEqual(self.notes(), [])
 
+    def test_a_routine_document_review_can_take_the_recommendation_without_asking(self):
+        file = self.write('design.md', '# Epic\n')
+        waiting = {'id': 8, 'kind': 'draft', 'question': 'Accept this design?',
+                   'draft_file': str(file), 'edited_file': str(file)}
+        sdir = self.session(waiting)
+        qid = self.add('Accept this design?', options=None, session=sdir.name, prompt=8,
+                       decision='design')['qid']
+        out = questions.answer_reply(qid, 'recommended', by='agent',
+                                     reason='trivial: the design follows the agreed scope')
+        self.assertEqual((out['answer']['action'], out['shown']), ('accept', False))
+        self.assertNotIn('warning', out)
+        self.assertEqual([m['send'] for m in self.inbox(sdir)], ['1\n'])
+
+        approval = self.add('Start the stories?', kind='yesno', options=None, decision='design')['qid']
+        out = questions.answer(approval, choice=1, by='agent', reason='trivial: the design is ready')
+        self.assertIn('never shown', out['warning'])
+
     def test_a_user_answer_never_warns(self):
         qid = self.add(decision='triage')['qid']
         self.assertNotIn('warning', questions.answer(qid, choice=1, by='user'))

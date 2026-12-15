@@ -51,9 +51,9 @@ Log the outcome: `AP log <session> --kind decision --text "Redesigned <file>:
 
 ## Redesigning
 
-Follow `../autopilot-plan/SKILL.md` with the redesign description below and
-the same `--flow`. All its rules apply: questions and draft review with
-their response times.
+Follow [Autopilot Plan](../../autopilot-plan/SKILL.md). Use the redesign
+description below and the same `--flow`. Keep the question and draft review
+response times.
 
 ```
 Turn the existing document <path> into an implementation plan for this

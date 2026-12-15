@@ -45,7 +45,8 @@ a nested `claude` or `codex` never believes it runs inside the host.
 | User job manager of the system (launchd, `systemd --user`, Task Scheduler) | Keeps the watchdog alive, which restarts a lost supervisor with no chat and no tool of the host, the same in every host (`control.md`). It starts the watchdog again after a kill and at the login | A detached watchdog process: no restart after a kill and no start at the login |
 | Plugin hooks (`UserPromptSubmit`, `Stop`: Claude Code, Codex after trust) | Tell a chat about unwatched runs; keep the owner chat watching | `AP watch-status` at the start of any autopilot skill |
 | Chat id in the environment (Claude Code: `CLAUDE_CODE_SESSION_ID`; Codex: `CODEX_THREAD_ID`) | Tells the owner chat from another chat; the hooks and `flow next` then see a change of its account | A flow or session with no owner counts every `flow next` and `next` call as its chat. With no hooks, the account check is the start of the next `flow next` or `next` ("Check the Account First" in `limits.md`). To continue the work of a chat with an id in a host without one, log in to the new account, then run `AP stop <session>` and `AP resume <session>` |
-| Loading a skill by name (Claude Code: the Skill tool; Codex: `$name`) | Sibling skills, explain-summarize | Read the `SKILL.md` file and follow it |
+| Loading an Autopilot skill by name (Claude Code: the Skill tool, Codex: `$name`) | Setup and other steps that call an Autopilot skill | Follow the linked instructions for that skill |
+| Selecting an external skill from a plain-language request | Reports and other external tasks | Follow the applicable Autopilot reference |
 | Subagents (Claude Code: the Agent tool in the background; Codex: subagents) | Only a read-only helper of the chat: the diagnosis of a failure (`recovery.md`), a large report walkthrough, the release lookups of setup. A flow uses no subagent: its conductor runs each step | The chat does the same work itself |
 
 The conductor and a decision model never talk to the user and never use a
@@ -226,20 +227,18 @@ Write next-step commands in the form the current host uses:
 | Codex | `$autopilot` | `$autopilot-design` | `$autopilot-plan` | `$autopilot-run` | `$autopilot-setup` |
 | Other hosts | the host's skill invocation, or a request such as "use the autopilot-run skill on docs/plans/x.md" |
 
-## Finding explain-summarize
+## Choosing a Skill by Its Task
 
-Each report for the user has the style of this skill ("Reports for the User"
-in `report.md`). Find the skill in this order:
+Call skills in the Autopilot plugin by name or follow their direct links.
 
-1. The host lists a skill named `explain-summarize` (in Claude Code
-   `code-explainer:explain-summarize`): invoke it the host's way.
-2. Otherwise read `code-explainer/skills/explain-summarize/SKILL.md` when it
-   exists next to this plugin (`<autopilot-skill-dir>/../../../code-explainer/`)
-   and follow it.
-3. Otherwise write the compact built-in report. Do this also when the skill
-   says that one of its sibling skills is missing. The conductor always
-   writes this report for the explanation of an epic (`epicexplain.py`),
-   with no model. The report has the same layout:
+For an external skill, describe the task to the host in plain language.
+Use the skill the host selects. For example, ask to explain and summarize
+a Markdown file. Include the file path and any arguments the task needs.
+
+If the host has no matching skill, use the applicable Autopilot reference.
+For an explanation and summary, write the compact report below. The
+conductor uses this format for plan and epic explanations it writes without
+a model ("Reports for the User" in `report.md`).
 
    ````markdown
    # <plain title>
@@ -351,6 +350,6 @@ Host('my-host', markers=('MY_HOST',), session_id='MY_HOST_CHAT', removed=('MY_HO
 
 Copy or symlink the five directories `autopilot`, `autopilot-design`,
 `autopilot-plan`, `autopilot-run` and `autopilot-setup` (from `autopilot/skills/`) into a
-directory the host loads skills from. Keep them side by side: the skills
-reference each other with `../`. Add `code-explainer/skills/*` the same way
-for the reports.
+directory the host loads skills from. Keep them side by side so the shared
+references resolve. The host can use any installed skill that explains and
+summarizes a file.

@@ -233,11 +233,12 @@ FAKE = textwrap.dedent('''\
                 edit()
                 continue
             break
-        Path('docs/plans').mkdir(parents=True, exist_ok=True)
-        Path('docs/plans/cache.md').write_text('### Task 1: add\\n- [ ] do it\\n')
+        plan = Path(os.environ.get('FAKE_PLAN_PATH', 'docs/plans/cache.md'))
+        plan.parent.mkdir(parents=True, exist_ok=True)
+        plan.write_text('### Task 1: add\\n- [ ] do it\\n')
         if os.environ.get('FAKE_MODE') == 'plan-review':
-            review(Path('docs/plans/cache.md'))
-        out('\\nplan creation completed in 1s, created docs/plans/cache.md')
+            review(plan)
+        out('\\nplan creation completed in 1s, created ' + plan.as_posix())
         out('Continue with plan implementation? [y/N]: ', end='')
         out('ANSWER-CONTINUE: ' + line())
         sys.exit(0)
@@ -614,6 +615,11 @@ class AutopilotDriver(unittest.TestCase):
         self.assertIn('FEEDBACK: keep $(NoWarn) as is and split', log)
 
     def test_plan_question_revise_edit_accept(self):
+        approved = 'docs/custom plans/cache.md'
+        self.env['FAKE_PLAN_PATH'] = approved
+        (self.repo / '.ralphex/config').write_text('plans_dir = docs/custom plans\n', encoding='utf-8')
+        exclude = self.repo / '.git/info/exclude'
+        existing_rules = exclude.read_bytes()
         sid = self.drive('plan', '--desc', 'add caching')['session']
         rep = self.until(sid, 'waiting')
         w = rep['waiting']
@@ -624,15 +630,24 @@ class AutopilotDriver(unittest.TestCase):
         rep = self.until(sid, 'waiting', rep['seq'])
         self.assertEqual(rep['waiting']['kind'], 'draft')
         self.assertIn('# Plan: cache', Path(rep['waiting']['draft_file']).read_text())
+        draft = Path(rep['waiting']['edited_file'])
+        self.assertEqual(draft, self.repo.resolve() / 'docs/custom plans' / f'autopilot-draft.{sid}.MD')
+        self.assertIn('# Plan: cache', draft.read_text(encoding='utf-8'))
+        self.assertEqual(subprocess.run(['git', 'check-ignore', '-q', str(draft)],
+                                        cwd=self.repo, env=self.env).returncode, 0)
         self.drive('answer', sid, '--action', 'revise', '--text', 'split\ninto two')
         rep = self.until(sid, 'waiting', rep['seq'])
         edited = Path(rep['waiting']['edited_file'])
+        self.assertEqual(edited, draft)
+        self.assertEqual(exclude.read_bytes(), existing_rules + b'autopilot-draft.*.MD\n')
         edited.write_text('EDITED BY USER\n')
         self.drive('answer', sid, '--action', 'edited')
         rep = self.until(sid, 'waiting', rep['seq'])
         self.drive('answer', sid, '--action', 'accept')
         rep = self.until(sid, 'done', rep['seq'])
-        self.assertEqual(rep['plan_file'], 'docs/plans/cache.md')
+        self.assertEqual(rep['plan_file'], approved)
+        self.assertTrue((self.repo / approved).is_file())
+        self.assertFalse(draft.exists())
         # planning goes through the router too: its selection is tracked like a run's
         self.assertEqual(rep['model'], {'cli': 'claude', 'model': 'claude-opus-5-5', 'effort': 'high'})
         plan_session = self.drive('report', sid)['sessions'][0]
@@ -3808,7 +3823,9 @@ class DesignContract(unittest.TestCase):
         self.assertEqual((w['kind'], w['policy_key']), ('draft', 'design'))
         self.assertEqual(w['actions'], ['accept', 'revise', 'edited', 'reject'])
         self.assertIn('# Epic: cache\n### Story 1: add', Path(w['draft_file']).read_text(encoding='utf-8'))
-        self.assertEqual(Path(w['edited_file']).read_text(encoding='utf-8'),
+        draft = self.repo.resolve() / 'docs/designs' / f'autopilot-draft.{sid}.MD'
+        self.assertEqual(Path(w['edited_file']), draft)
+        self.assertEqual(draft.read_text(encoding='utf-8'),
                          Path(w['draft_file']).read_text(encoding='utf-8'))
         problems = sdir / 'draft-problems.md'
         self.assertEqual(w['problems_file'], str(problems))
@@ -3829,7 +3846,9 @@ class DesignContract(unittest.TestCase):
         self.assertEqual((stored['kind'], stored['decision'], stored['timeout'],
                           stored['remind_before'], stored['details_file']),
                          ('draft', 'design', 3600, 900, str(problems.resolve())))
-        self.drive('question', 'shown', q['qid'])
+        shown = self.drive('question', 'shown', q['qid'])
+        self.assertIn(f'Draft: {draft}', shown['text'])
+        self.assertIn(f'Details: {problems}', shown['text'])
         got = self.drive('question', 'answer', q['qid'], '--action', 'revise', '--text',
                          'name the files', '--by', 'user')
         self.assertEqual((got['state'], got['sent']), ('answered', True))
@@ -3838,7 +3857,8 @@ class DesignContract(unittest.TestCase):
         w = rep['waiting']
         self.assertEqual((w['kind'], w['policy_key'], w['problems_file']), ('draft', 'design', None))
         self.assertFalse(problems.exists())
-        Path(w['edited_file']).write_text('EDITED EPIC\n', encoding='utf-8')
+        self.assertEqual(Path(w['edited_file']), draft)
+        draft.write_text('EDITED EPIC\n', encoding='utf-8')
         self.answer(sid, rep, '--action', 'edited')
         rep = self.next_prompt(sid, rep)
         self.answer(sid, rep, '--action', 'accept')
@@ -3860,6 +3880,8 @@ class DesignContract(unittest.TestCase):
         rep, state, text = self.done(sid, sdir, rep)
         # the result line confirms the epic; a --design session has no review end line
         self.assertEqual((rep['epic_file'], state['epic_file']), (self.EPIC, self.EPIC))
+        self.assertTrue((self.repo / self.EPIC).is_file())
+        self.assertFalse(draft.exists())
         self.assertNotIn('plan_file', state)
         kinds = [e['kind'] for e in state['events']]
         self.assertNotIn('design-review-done', kinds)
@@ -4020,9 +4042,53 @@ class SupervisorUnits(unittest.TestCase):
             self.sup.detect_prompt()
         self.assertEqual(edited.read_text(), 'MY USER EDIT\n')
         # a revision prints the draft again: that one gets a fresh editable copy
-        self.sup.buf += '2\nEnter revision feedback: x\n' + DRAFT_MENU
+        revised = DRAFT_MENU.replace('- [ ] do it', '━━━━\n- [ ] test it')
+        self.sup.buf += '2\nEnter revision feedback: x\n' + revised
         self.sup.detect_prompt()
-        self.assertIn('# Plan: cache', edited.read_text())
+        self.assertIn('━━━━\n- [ ] test it', edited.read_text(encoding='utf-8'))
+
+    def test_a_resumed_draft_keeps_its_repository_file_and_edit(self):
+        self.sup.buf = DRAFT_MENU
+        edited = Path(self.sup.detect_prompt()['edited_file'])
+        edited.write_text('Keep my edit\n', encoding='utf-8')
+        with tempfile.TemporaryDirectory(dir=self.sdir.parent) as folder:
+            common.write_json(Path(folder) / 'session.json',
+                              dict(self.sup.meta, restore_from=self.sdir.name))
+            resumed = supervisor.Supervisor(folder)
+            with resumed.log:
+                resumed.buf = DRAFT_MENU
+                replay = resumed.detect_prompt()
+                self.assertEqual(Path(replay['edited_file']), edited)
+                self.assertEqual(edited.read_text(encoding='utf-8'), 'Keep my edit\n')
+
+    def test_cleanup_keeps_the_review_copy_until_there_is_a_separate_approved_file(self):
+        self.sup.buf = DRAFT_MENU
+        draft = Path(self.sup.detect_prompt()['edited_file'])
+        approved = draft.with_name('cache.md')
+        for path in (None, approved, draft):
+            self.sup.clean_draft(path)
+            self.assertTrue(draft.is_file())
+        approved.write_text('# Approved plan\n', encoding='utf-8')
+        draft.write_text('Local edit\n', encoding='utf-8')
+        self.sup.clean_draft(approved)
+        self.assertEqual(draft.read_text(encoding='utf-8'), 'Local edit\n')
+        self.assertEqual(approved.read_text(encoding='utf-8'), '# Approved plan\n')
+
+    def test_a_resumed_session_can_clean_the_review_copy_without_replaying_the_prompt(self):
+        self.sup.buf = DRAFT_MENU
+        draft = Path(self.sup.detect_prompt()['edited_file'])
+        approved = draft.with_name('cache.md')
+        approved.write_text('# Approved plan\n', encoding='utf-8')
+        with tempfile.TemporaryDirectory(dir=self.sdir.parent) as folder:
+            common.write_json(Path(folder) / 'session.json',
+                              dict(self.sup.meta, restore_from=self.sdir.name))
+            with unittest.mock.patch.object(supervisor.Supervisor, 'prior_state',
+                                            return_value=(self.sdir.name, self.sup.state)):
+                resumed = supervisor.Supervisor(folder)
+            with resumed.log:
+                resumed.clean_draft(approved)
+        self.assertFalse(draft.exists())
+        self.assertEqual(approved.read_text(encoding='utf-8'), '# Approved plan\n')
 
     def read_output(self, chunks):
         """Run the output reader on chunks. Only its pipe gets them: a subprocess that a line
@@ -4883,7 +4949,7 @@ class SupervisorUnits(unittest.TestCase):
         sup.handle_prompt(dict(sup.detect_prompt()))
         problems = sup.sdir / 'draft-problems.md'
         text = self.next_of(sup, 'design-1', flow='flow-x')
-        self.assertIn(f"draft: {sup.sdir / 'draft.md'}", text)
+        self.assertIn(f"draft: {sup.state['waiting']['edited_file']}", text)
         self.assertIn(f'format problems: {problems}', text)
         relay = [x for x in text.splitlines() if x.startswith('relay: ')]
         self.assertEqual(relay, [

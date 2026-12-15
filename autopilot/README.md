@@ -154,7 +154,7 @@ or a lost chat loses no work.
 | A new task | The flow starts in triage. The first question is "One story or an epic?" with a recommendation: an epic when the task has two or more parts that can ship alone, needs an architecture decision first, or is too large for one plan of about ten tasks. 15 minutes without a reply takes the recommendation. |
 | Several parts ask at once | Every critical question goes into the flow's question queue. You see one question at a time, oldest first. Only the question on screen has a timer, and it starts when the chat shows it, so no queued question expires unseen. A runner prompt that no queue question holds gets a safety deadline of 3 times the `runtime` time (30 minutes by default). Then the driver takes the recommendation or a safe fallback, and the report lists it. Free text without a recommendation stays open. `runtime = never` turns this off. |
 | SIMPLE path | The conductor plans with ralphex, explains the plan, asks whether to implement (60 min), runs the plan and publishes it: a pull request, a push only or nothing, as you choose. With `decide = 0` it skips the explanation and the question. |
-| COMPLEX path | The design session asks its clarifying questions, shows the epic draft (60 min), writes the file after you accept it, and the conductor asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
+| COMPLEX path | The design session asks its clarifying questions, saves and links the epic draft for review (60 min), writes the approved epic after you accept it, and the conductor asks the design-review question. Your yes records that exact revision of the file; a later change needs a new yes. Then the stories run without an implement question: the approved epic is the consent. |
 | Stories in parallel | A story starts only after all the stories it depends on are merged. At most 3 stories are active at a time. Each story has its own worktree, branch and pull request into the integration branch `epic/<slug>`. |
 | A story is finished | The driver merges it into `epic/<slug>` at once and pushes, so dependent stories do not wait for a person. Then it removes the story worktree and branches. The final pull request from `epic/<slug>` into the base branch is the review gate. |
 | A decision is needed | The events are a failed run, a question of the plan runner, failed checks, a merge conflict and a change request. For each one, the driver starts a decision model (two exceptions: a change request for a story that has not started goes into the planning input, and a change request for an open design or plan draft that the user was not asked about goes to that session as the answer `revise`; neither starts a decision model): a short `claude -p` or `codex exec` session. agrouter routes each start when the repository has a router (a retry may reuse an earlier route). It is not a subagent. A question that it cannot settle comes to you through the queue. |
@@ -301,7 +301,7 @@ commits) come together: with the next important event, or after 30 minutes.
 | Situation | Behavior |
 |---|---|
 | Planner asks a question | Shown to you with its options; your answer goes back as typed text. |
-| Plan draft ready | Digest shown; accept, revise with feedback, edit the draft file directly, or reject. |
+| Plan draft ready | Autopilot applies its recommendation for routine reviews. For a critical review, it shows a summary and links to the full Markdown draft in the plans folder. A revision updates the same file. |
 | Plan finished, you want changes | With `decide = 0` the run starts at once, so a change stops it first. Else ask any time before the run ("drop task 3", "use Redis instead"), as many rounds as you like. Small changes are edited in place, keeping checked boxes; bigger ones are re-planned. Each round shows a task-level diff and is checked against ralphex's format. A replaced plan is kept as a backup. Mid-run changes stop the run at a safe point, edit, and resume. |
 | "Continue with implementation?" | Answered "no" by the plan step; implementation starts only after you choose it, or at once with `decide = 0`. |
 | Run fails (crash, kill) | Restarted after 30 s, 60 s, 120 s … up to 5 times; finished tasks are kept. |
@@ -324,7 +324,7 @@ commits) come together: with the next important event, or after 30 minutes.
 | A Claude or Codex login stops working | The run pauses at its step and no restart is used. You get one question with the login command, and a desktop notification. Log in and reply `done`; the run also continues by itself when the login status is good again. |
 | Same error three times with no progress | The driver stops; the agent diagnoses and fixes. |
 | Driver gives up (fatal error, restart limit) | The agent recovers on its own: known fixes (worktree instead of a dirty tree, a restart in the worktree that the run already has, config fixes, router bypass when the key fails) or a diagnosed code/plan fix committed on the run's branch, then starts again. Up to 3 rounds; never destructive git commands. |
-| Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan draft (accept or revise), the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
+| Trivial questions | Autopilot asks you only the critical questions: the decision to implement, the architecture, new dependencies, security, scope and real trade-offs. It answers trivial ones at once with its recommendation and posts one `⏩` line: the plan review questions, names, and choices the codebase already settles. When in doubt, it asks. The final report lists each trivial answer. |
 | You don't answer | Each critical question has a recommended answer, chosen with a reason, and a response time that fits it: 10 min for planner questions, 15 min for triage, 30 min for the plan draft, 60 min for the epic draft, the design review and the decision to implement (each question is shown again once before it ends; say "wait" for more). Then the recommendation is taken and the work continues to the end. `decide = 0` means: do not ask about implementation. Response times are the only autopilot setting: set them in the repository's `.autopilot/config` (committed) or your `~/.config/autopilot/config`. Installing software and credentials always wait for you. |
 | You ask about or change the run mid-way | The chat that started it stays in charge: it answers from the log and the branch's commits while the run continues. Code, plan or model changes go through a safe point: "pause after this task", change, "resume". `resume` refuses while ticked work has no commit, and lists the files to commit or discard. |
 | The chat hits its own usage limit, or you open a new chat | The run continues by itself. When no chat has watched for 10 minutes and there is news, the supervisor types a wake line into the chat's terminal tab (tmux, WezTerm, kitty, iTerm2 or an Orca tab), which works for Claude Code, Codex or any other agent CLI. For a flow in an Orca chat with no tab, it sends the line with `orca agent send`. Otherwise it shows a desktop notification. The chat then posts the updates you missed. For a flow, the wake line is `autopilot: reattach to flow <flow>`, one per flow, and the chat continues with `AP flow next`. |
@@ -839,7 +839,6 @@ as it was.
 | `ralphex.windows` or `ralphex` (v1.7.0-windows.6 or newer recommended; an epic needs v1.7.0-windows.7 or newer) | planning and execution; v1.7.0-windows.4 adds the plan review, v1.7.0-windows.5 the review session resume, v1.7.0-windows.6 the session resume after a restart, v1.7.0-windows.7 the design step that an epic needs (an older runner refuses an epic) |
 | `agrouter` (v1.0.0+ recommended) + classifier key | model routing (optional: runs work with fixed models too); v1.0.0 names who set each model and effort |
 | `claude` and/or `codex` CLI, logged in | the models doing the work |
-| [code-explainer](../code-explainer/) (optional) | the style of each report (`explain-summarize`): a short summary with links, then an explanation with diagrams. The reports are the explanation of an epic or a plan, the final report, a setup, failure, recovery, limit, plan check or review report, and "what did it build?". A compact built-in report with the same layout is used without it. The pull request description uses its `summarize` |
 
 ## Install
 
@@ -848,7 +847,6 @@ Claude Code:
 ```bash
 claude plugin marketplace add svtlv/cc-stuff
 claude plugin install autopilot@svtlv-cc-stuff
-claude plugin install code-explainer@svtlv-cc-stuff   # optional, for the reports
 ```
 
 Codex:
@@ -856,7 +854,6 @@ Codex:
 ```bash
 codex plugin marketplace add svtlv/cc-stuff
 codex plugin add autopilot@svtlv-cc-stuff
-codex plugin add code-explainer@svtlv-cc-stuff        # optional, for the reports
 ```
 
 To update to a new version, update the marketplace first, then the plugin.
@@ -889,8 +886,9 @@ only adds one more way to wake an idle chat.
 Any other agent host that loads `SKILL.md` skills (Gemini CLI, OpenCode,
 Cursor, Copilot, ...): copy or symlink the five directories in
 `autopilot/skills/` side by side into the host's skills directory (they
-reference each other with `../`), plus `code-explainer/skills/*` for the
-reports. Invoke them by name ("use the autopilot skill to add caching").
+reference each other with `../`). Describe the task to the host, for example,
+"Use Autopilot to add caching." The host can use any installed skill that
+explains and summarizes a file.
 
 The skills adapt to what the host can do, not to its name:
 

@@ -77,7 +77,12 @@ def question_open(rec, result):
     q = next((q for q in flows.flow_questions(rec['flow']) if q.get('qid') == qid), None)
     if q is None or q.get('flow') != rec['flow']:
         return False, 'question'
-    if not flows.unanswered(q):
+    subject = rec['subject']
+    draft = decidejob.draft_review(rec['event'], subject)
+    if draft and (q.get('kind'), q.get('question'), q.get('decision'), q.get('session'),
+                  str(q.get('prompt_id'))) != ('draft', *draft, subject['session'], subject['prompt']):
+        return False, 'question'
+    if not flows.unanswered(q) and not (draft and q['state'] == 'answered'):
         return False, 'question-closed'
     if not q.get('recommend'):
         return False, 'no-recommendation'

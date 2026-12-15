@@ -160,7 +160,7 @@ class WriteExplain(TempCase):
                  '### The Tests', '### The Run', '### Decisions Made Without the User')
         self.assertEqual([line for line in text.split('\n') if line.startswith('##')],
                          list(parts))
-        self.assertIn(f'The plan file: `{PLAN_REL}`.', text)
+        self.assertIn(f'[Read the full plan](<{(self.repo / PLAN_REL).as_posix()}>)', text)
 
     def test_the_goal_is_two_sentences_of_the_overview(self):
         text = self.explain()

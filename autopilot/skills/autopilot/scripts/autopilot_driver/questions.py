@@ -259,7 +259,7 @@ def view(q, questions):
             'answer': q.get('answer'), 'delivered': q.get('delivered'),
             'story': q.get('story'), 'design_review': q.get('design_review'),
             'accepted': q.get('accepted'), 'accept_error': q.get('accept_error'),
-            **{k: q[k] for k in ('stale_reason', 'kept_answer', 'shown_by') if q.get(k)}}
+            **{k: q[k] for k in ('edited_file', 'stale_reason', 'kept_answer', 'shown_by') if q.get(k)}}
 
 
 def design_review(flow, info, path, kind):
@@ -434,7 +434,7 @@ def answer(qid, choice=None, action=None, text=None, by='user', reason=None):
         if unanswered(q):
             a = resolve(q, choice, action, text)
             why = one_line(reason) or None if reason else None
-            warning = qshow.unshown_warning(q, by)  # before settle: the state is still open
+            warning = qshow.unshown_warning(q, by, a, why)  # the state is still open
             settle(q, a, by, why)
             if warning and (q['state'] == 'answered' or q.get('kept_answer')):
                 flow_log(q, kind='note', by=by, text=f'answered without showing {qid} to the '

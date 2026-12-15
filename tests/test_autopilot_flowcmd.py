@@ -464,7 +464,7 @@ class DesignReviewDetails(EpicRepo):
                 out = self.ask(**kw)
                 self.assertIn('no explanation of the epic', out['warning'])
                 self.assertIn(why, out['warning'])
-                self.assertIn('explain-summarize', out['warning'])
+                self.assertIn('Explain and summarize the epic first.', out['warning'])
                 self.assertIsNone(out['details_file'])  # no unusable file is attached
                 self.assertEqual((out['state'], out['kind']), ('open', 'yesno'))
         self.assertEqual(questions.list_questions(self.flow)['open'], len(cases))

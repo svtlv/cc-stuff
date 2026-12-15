@@ -38,7 +38,7 @@ in full when its step begins:
 |---|---|
 | The orchestrator: start, watch, questions, change requests, recovery | `references/orchestrator.md` |
 | The epic format and the design check | `../autopilot-design/references/design-format.md` |
-| Setup | `../autopilot-setup/SKILL.md` |
+| Setup | [Autopilot Setup](../autopilot-setup/SKILL.md) |
 | Driver and monitoring | `references/driver.md`, `references/monitoring.md` |
 | Host capabilities | `references/hosts.md` |
 | Docs folders and terms | `references/docs-layout.md` |
@@ -87,7 +87,7 @@ Never use a blocking dialog for a timed question.
 
 | Question | Kind |
 |---|---|
-| Triage (`triage`), the epic draft and the design review (`design`), the decision to implement (`decide`), every critical question of the conductor or of a decision model | Timed: plain text, then the notification |
+| Triage (`triage`), critical draft reviews (`draft` or `design`), approval to start stories (`design`), the decision to implement (`decide`), critical questions of the conductor or a decision model | Timed: plain text, then the notification |
 | An optional item, an update or doc drift in the setup gate (`preflight`) | Timed: plain text, then the notification |
 | The task description (Step 1), a required setup item (Step 0), the offer to continue an active flow, a plan to pick (`plan_pick`), free text without a default | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 
@@ -145,8 +145,9 @@ The setting is the consent to run and to open the pull request.
 ## Step 4 — COMPLEX Path
 
 1. The conductor runs the design session (`ralphex --design`). The
-   session shows its epic draft (`design`, 60 min) and writes
-   `docs/designs/<YYYYMMDD>-<slug>.md`. The conductor checks the file and
+   session saves the draft in `docs/designs/` before review
+   (`design`, 60 min). After acceptance, the runner writes the approved epic.
+   The conductor checks the file and
    asks the design-review question ("The Design-Review Question" in
    `references/orchestrator.md`).
 2. A yes records the approved revision. The conductor runs `design start`:

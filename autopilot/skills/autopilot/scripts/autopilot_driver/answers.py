@@ -109,9 +109,11 @@ def to_runner(w, a):
     kind, send = w['kind'], a['summary']
     if kind == 'draft':
         if a['action'] == 'edited':
+            if not w.get('edited_file'):
+                die('the runner did not provide a draft to edit')
             edited, draft = Path(w['edited_file']), Path(w['draft_file'] or '')
-            if not edited.exists() or (draft.exists() and
-                                       edited.read_text() == draft.read_text()):
+            if not edited.is_file() or (draft.is_file() and edited.read_text(encoding='utf-8')
+                                        == draft.read_text(encoding='utf-8')):
                 die(f'edit {edited} first: it still matches the draft')
         send = str(a['choice']) + (f"\n{a['text']}" if a['action'] == 'revise' else '')
     elif kind == 'yesno':

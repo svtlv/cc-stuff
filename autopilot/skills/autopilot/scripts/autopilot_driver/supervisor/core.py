@@ -66,6 +66,7 @@ class SupervisorCore(RestoreMixin):
         self.proc = None
         self.run_tmp = None     # the temp folder of the runner: its shims and its state root
         self.last_draft = None  # output offset of the draft whose copies were last written
+        self.created_document = None  # result path that the runner reported in this attempt
         # the loss checks of survive.py: what to watch, and whether a loss ended the run
         self.watching = self.lost = self.unwritable = self.flow_lost = False
         self.flow_file = self.git_dir = self.run_cwd = None
@@ -340,6 +341,7 @@ class SupervisorCore(RestoreMixin):
         stale = self.state.get('waiting')
         self.state['waiting'] = None
         self.last_draft = None
+        self.created_document = None
         if stale:
             self.event('prompt-dropped', prompt_id=stale.get('id'),
                        question=describe_prompt(stale), reason='the runner restarted')
@@ -469,6 +471,7 @@ class SupervisorCore(RestoreMixin):
             if self.switching:
                 return  # no end status: a new supervisor restores this state (restore.py)
             if rc == 0:
+                self.clean_draft(self.created_document)
                 self.state['status'] = 'done'
                 self.state['waiting'] = None
                 self.event('done', plan_file=self.state.get('plan_file'),

@@ -66,7 +66,7 @@ OPTIONS = ['Stop the story', 'Try the decision again']
 # the model (`AP stop`)
 NO_RETRY = ('no-cli', 'secret', 'sandbox', 'no-folder', 'no-skill', 'budget', 'job-changed',
             'interrupted', 'session-stopped')
-SUBJECT_KEYS = ('session', 'prompt', 'file', 'story', 'pr')
+SUBJECT_KEYS = ('session', 'prompt', 'file', 'story', 'pr', 'review')
 REF_RE = re.compile(r'(?P<flow>[A-Za-z0-9][A-Za-z0-9._-]*)\.(?P<id>d[0-9]+)')
 ID_RE = re.compile(r'd([0-9]+)')
 SKIP_FLAG = '--dangerously-skip-permissions'
@@ -573,7 +573,8 @@ def ask(rec):
     gave up, then settle it."""
     drop_questions(rec, 'the decision model gave up')
     qid = asked_before(rec)
-    if qid is None and rec.get('problem') not in decidecheck.NO_QUESTION \
+    if qid is None and not decidejob.draft_review(rec['event'], rec['subject']) \
+            and rec.get('problem') not in decidecheck.NO_QUESTION \
             and not flow_quiet(rec['flow']):  # right before: questions.add reopens
         try:
             qid = questions.add(rec['flow'], DRIVER, question_text(rec),

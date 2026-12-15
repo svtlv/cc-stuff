@@ -120,7 +120,7 @@ work.
 
 ## Critical and Trivial Questions
 
-A clarifying question of the runner (`design-prompt`, `plan-prompt`) is
+A clarifying question or a document review (`design-prompt`, `plan-prompt`) is
 critical or trivial. A trivial question gets an answer at once. A critical
 question goes to the queue of the flow.
 
@@ -133,6 +133,21 @@ question goes to the queue of the flow.
 | The scope: what is in, what is out, what the user sees | The wording of a "Done when" that the scope settles |
 | The split into stories and their order | |
 
+For a job with `review: draft`, read the review file and compare it with the
+task, the code and the decisions of the user. Read any format problems. If
+the review file differs from the runner copy, ask the user about the edits.
+Accept a review that follows the agreed scope and choices. Use `revise`
+for a correction that is clear from the existing requirements. Ask when
+the document introduces an unresolved critical choice.
+
+For a trivial review, use `AP answer` with `--action accept` or
+`--action revise --text "<feedback>"`. Give the reason with `--by agent
+--reason "<why>"` and report `answered`. For a critical review, use the
+`question add` line of the job with its question and policy key. Recommend
+the best action and explain the choice in the reason. To recommend a revision,
+use `--recommend 2 --recommend-text "<feedback>"`. Report `asked` with the
+question ID. These actions apply to the review of the document only.
+
 When in doubt, the question is critical.
 
 ## Event `design-prompt`
@@ -141,9 +156,9 @@ The design session of the runner waits on one prompt. The job gives the
 `session` and `prompt` ids. The event text gives the question and its options.
 
 The conductor answers some prompts itself. A review pick and a findings
-question take the default of the driver. The epic draft goes to the queue.
-`Start the first story now?` gets `Stop here`. So a `design-prompt` job holds
-a clarifying question of the runner.
+question take the default of the driver. `Start the first story now?` gets
+`Stop here`. A `design-prompt` job holds a clarifying question or a document
+review. For a document review, use "Critical and Trivial Questions" above.
 
 1. Read the question and its options. When a fact is missing, read the
    context files (`CLAUDE.md`, `AGENTS.md`, `docs/architecture/*.md`), the
@@ -211,10 +226,10 @@ and `prompt` ids. The event text gives the question and its options. The
 model runs in the worktree of the story.
 
 The conductor answers some prompts itself. The supervisor answers a login
-prompt and `Continue with plan implementation?`. The plan draft goes to the
-queue. A review pick and a findings question follow the rules of the user,
-else they get the event `review-choice`. So a `plan-prompt` job holds a
-clarifying question of the planner.
+prompt and `Continue with plan implementation?`. A review pick and a
+findings question follow the rules of the user, else they get the event
+`review-choice`. A `plan-prompt` job holds a clarifying question or a document
+review. For a document review, use "Critical and Trivial Questions" above.
 
 1. Read the question and its options. Read the story in the epic of the flow
    (`docs/designs/`): its text, its `**Done when:**` line and its

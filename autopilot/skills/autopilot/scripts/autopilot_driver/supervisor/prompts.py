@@ -13,6 +13,7 @@ It stays in the inbox, the prompt stays open, and the queue question moves to th
 """
 import argparse
 import contextlib
+import hashlib
 import re
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from ..common import (
     write_text_atomic)
 from ..ini import cli_config_paths, runner_settings
 from ..events import DESIGN_MODES
-from ..layout import DESIGNS_DIR
+from ..layout import DESIGNS_DIR, plans_dir
 from ..timing import load_policy, NOT_ASKED
 from ..capabilities import plan_review_pick
 from ..watch import answer_lock, answer_pending, claimed, queue_lock
@@ -36,6 +37,29 @@ SAFETY_FACTOR = 3  # a queued prompt nobody claims is answered after 3 x the run
 CLAIM_CHECK_S = 2  # past that deadline, the queue is read at most this often
 # what the runner prints before it reads the second line of a two-line answer (answers.to_runner)
 SECOND_LINE_RE = re.compile('Enter revision feedback: |Enter your answer: ')
+DRAFT_HEAD = re.compile(r'^━━━ (?:Plan|Design) Draft ━━━\r?$', re.MULTILINE)
+DRAFT_END = re.compile(r'^━{4,}\r?$', re.MULTILINE)
+DRAFT_PREFIX = 'autopilot-draft.'
+DRAFT_SUFFIX = '.MD'  # the runner discovers plans and designs by their lowercase .md suffix
+DRAFT_EXCLUDE = f'{DRAFT_PREFIX}*{DRAFT_SUFFIX}'.encode('ascii')
+
+
+def exclude_drafts(repo):
+    """Keep drafts out of Git status and commits in this checkout and its linked worktrees."""
+    git_dir = common.git_common_dir(repo)
+    if git_dir is None:
+        return
+    exclude = git_dir / 'info' / 'exclude'
+    with common.file_lock(exclude.with_name('autopilot-drafts.lock')):
+        if exclude.is_symlink():
+            raise OSError('the local Git exclude file is a symbolic link')
+        try:
+            data = exclude.read_bytes()
+        except FileNotFoundError:
+            data = b''
+        if DRAFT_EXCLUDE not in data.splitlines():
+            separator = b'\n' if data and not data.endswith(b'\n') else b''
+            common.atomic_write(exclude, data + separator + DRAFT_EXCLUDE + b'\n')
 
 
 def fallback_answer(w):
@@ -118,7 +142,7 @@ class PromptMixin:
                 return {'kind': 'draft', 'question': question,
                         'actions': ['accept', 'revise', 'edited', 'reject'],
                         'draft_file': str(draft) if draft else None,
-                        'edited_file': str(self.sdir / 'draft-edited.md'),
+                        'edited_file': self.state.get('draft_edit_file') if draft else None,
                         **({'problems_file': str(self.sdir / 'draft-problems.md') if problems
                             else None} if design else {})}
             return {'kind': 'choice', 'question': question, 'options': opts,
@@ -132,20 +156,74 @@ class PromptMixin:
         return None
 
     def extract_draft(self, buf):
-        # a design session prints a design draft with the menu of a plan draft: the later wins
-        start = max(buf.rfind('━━━ Plan Draft ━━━'), buf.rfind('━━━ Design Draft ━━━'))
-        if start < 0:
+        headers = list(DRAFT_HEAD.finditer(buf))
+        if not headers:
             return None
-        body = buf[start:].split('\n', 1)[1] if '\n' in buf[start:] else ''
-        end = body.find('\n━━━━')
-        draft = (body[:end] if end >= 0 else body).strip('\n') + '\n'
+        header = headers[-1]
+        start = header.start()
         path = self.sdir / 'draft.md'
         if start != self.last_draft:
-            # a newly printed draft: write both copies once; later polls keep the user's edits
+            body = buf[header.end():].replace('\r\n', '\n')
+            footers = list(DRAFT_END.finditer(body))
+            draft = (body[:footers[-1].start()] if footers else body).strip('\n') + '\n'
+            edited = self.publish_draft(draft)
             write_text_atomic(path, draft)
-            write_text_atomic(self.sdir / 'draft-edited.md', draft)
+            self.state['draft_edit_file'] = str(edited)
             self.last_draft = start
         return path
+
+    def publish_draft(self, draft):
+        """Update the editable Markdown in the checkout. A replay keeps the link and any edit."""
+        origin, previous = self.sdir, self.sdir / 'draft.md'
+        meta = self.meta
+        while meta.get('restore_from'):
+            origin = origin.with_name(meta['restore_from'])
+            if not (origin / 'session.json').is_file():
+                common.on_missing(origin)
+            if not previous.is_file():
+                previous = origin / 'draft.md'
+            meta = read_json(origin / 'session.json', {}) or {}
+
+        try:
+            repo = Path(self.run_cwd or self.meta['repo'])
+            design = self.meta.get('mode') in DESIGN_MODES
+            docs = DESIGNS_DIR if design else plans_dir(str(repo))[0]
+            edited = repo / docs / f'{DRAFT_PREFIX}{origin.name}{DRAFT_SUFFIX}'
+            exclude_drafts(repo)
+            # A new round replaces the draft. The first round after a restart may replay it.
+            if not (self.last_draft is None and edited.is_file() and previous.is_file()
+                    and previous.read_text(encoding='utf-8') == draft):
+                write_text_atomic(edited, draft)
+            self.state['repo_draft'] = {'path': str(edited),
+                                        'sha256': hashlib.sha256(draft.encode('utf-8')).hexdigest()}
+        except (OSError, UnicodeError):
+            # Keep the prompt usable when the checkout cannot hold the draft.
+            edited = self.sdir / 'draft-edited.md'
+            write_text_atomic(edited, draft)
+        return edited
+
+    def clean_draft(self, approved):
+        """Remove an unmodified review copy when the runner saved a separate document."""
+        saved = self.state.get('repo_draft')
+        if not approved or not saved:
+            return
+        draft = Path(saved['path'])
+        result = Path(self.run_cwd or self.meta['repo']) / approved
+        if not draft.name.startswith(DRAFT_PREFIX) or draft.suffix != DRAFT_SUFFIX:
+            return
+        try:
+            if not result.is_file() or result.resolve() == draft.resolve():
+                return
+            digest = hashlib.sha256(draft.read_bytes()).hexdigest() if not draft.is_symlink() else None
+            if digest == saved['sha256']:
+                draft.unlink(missing_ok=True)
+                return
+            reason = 'the review copy has local changes'
+        except FileNotFoundError:
+            return
+        except (OSError, RuntimeError):
+            reason = 'the driver could not remove the review copy'
+        log_decision(self.sdir, kind='note', by='autopilot', text='kept the review copy', reason=reason)
 
     def own_answer(self, prompt):
         """(send, answer, reason) of a prompt that the driver always answers itself, else None."""
@@ -268,7 +346,8 @@ class PromptMixin:
             runner_settings(cli_config_paths(str(repo))).get('plans_dir') or 'docs/plans'))
         since = self.meta.get('created', 0) - 2
         found = sorted((f.stat().st_mtime, f) for f in plans.glob('*.md')
-                       if f.stat().st_mtime >= since) if plans.is_dir() else []
+                       if not (f.name.startswith(DRAFT_PREFIX) and f.suffix == DRAFT_SUFFIX)
+                       and f.stat().st_mtime >= since)
         return found[-1][1].relative_to(repo).as_posix() if found else None
 
     def take_stop(self):
