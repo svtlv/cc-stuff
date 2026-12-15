@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Run the test files in parallel, each one in its own process with its own temporary folder.
 
-    python3 scripts/run_tests.py [--integration | --all] [--jobs N] [--by-class] [--retries N] [--tests DIR]
+    python3 scripts/run_tests.py [--integration | --all] [--jobs N] [--by-class] [--retries N]
+                                [--shard K/N] [--tests DIR]
 
 The plain command runs the unit files only: each file that is not in INTEGRATION. --integration
 runs only the INTEGRATION files and --all runs every file (the CI command).
+
+--shard K/N runs part K of N: every Nth test of each file. The N parts together run each test once,
+so N machines share the work of a slow system. The tests of one file take about the same time, so
+the parts do too, with no record of the test times.
 
 It prints the result of each attempt, the logs of failed attempts and the totals of the first run.
 With --retries, it reruns failed tests. If a process cannot identify them, it reruns that job.
@@ -22,6 +27,7 @@ import tempfile
 import time
 from typing import NamedTuple
 import unittest
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_JOBS = 4
@@ -78,6 +84,7 @@ class Job(NamedTuple):
     only: tuple = ()
     skip: tuple = ()
     selected: tuple = ()
+    shard: tuple = ()  # (K, N): part K of N, from 1
 
 
 class Outcome(NamedTuple):
@@ -102,7 +109,26 @@ def flat(suite):
             yield test
 
 
-def child(file, summary, only, skip, show, selected):
+def shard_of(text):
+    """K/N as (K, N)."""
+    try:
+        part, parts = map(int, text.split('/'))
+    except ValueError:
+        part, parts = 0, 0
+    if not 1 <= part <= parts:
+        raise argparse.ArgumentTypeError(f'{text!r} is not K/N with K from 1 to N')
+    return part, parts
+
+
+def in_shard(tests, name, shard):
+    """The tests of the file `name` in this part. The file name moves the first test, so the files
+    with few tests do not all go to the first parts."""
+    part, parts = shard
+    first = zlib.crc32(name.encode('utf-8'))
+    return [test for at, test in enumerate(tests, first) if at % parts == part - 1]
+
+
+def child(file, summary, only, skip, show, selected, shard=()):
     """Run the tests of one file, or show only its classes, and write the summary; the exit code."""
     sys.path[0] = os.getcwd()  # as `python -m unittest` has it
     loader = unittest.TestLoader()
@@ -110,6 +136,9 @@ def child(file, summary, only, skip, show, selected):
     tests = [t for t in flat(found)
              if class_name(t) not in skip and (not only or class_name(t) in only)
              and (not selected or t.id() in selected)]
+    known = bool(tests)
+    if shard and not selected:  # a retry names its tests
+        tests = in_shard(tests, file.name, shard)
     if show:
         ok = not loader.errors
         if not ok:
@@ -121,7 +150,7 @@ def child(file, summary, only, skip, show, selected):
                                          warnings=None if sys.warnoptions else 'default')
         result = runner.run(unittest.TestSuite(tests))
         ok = result.wasSuccessful()
-        if only and not tests:
+        if only and not known:
             ok = False
             print(f'no test of {file.name} is in: {", ".join(only)}')
         missing = selected - ids
@@ -146,6 +175,8 @@ def run(job, folder, show=False):
     argv = [sys.executable, str(Path(__file__).resolve()), '--child', str(job.file),
             '--summary', str(summary)]
     argv += [f'--only={name}' for name in job.only] + [f'--skip={name}' for name in job.skip]
+    if job.shard:
+        argv += ['--shard', '{}/{}'.format(*job.shard)]
     if job.selected:
         selection = folder.with_suffix('.selection.json')
         selection.write_text(json.dumps(job.selected), encoding='utf-8')
@@ -173,7 +204,7 @@ def run(job, folder, show=False):
 class Run:
     """The jobs of one test run and what it found."""
 
-    def __init__(self, tests, jobs, root, mode='unit', retries=0):
+    def __init__(self, tests, jobs, root, mode='unit', retries=0, shard=()):
         self.mode = mode
         self.files = [f for f in sorted(tests.glob('test_*.py'))
                       if mode == 'all' or (f.stem in INTEGRATION) == (mode == 'integration')]
@@ -182,6 +213,7 @@ class Run:
         self.done = []
         self.failed = []
         self.retries = retries
+        self.shard = shard
 
     def folder(self):
         self.count += 1
@@ -245,24 +277,26 @@ class Run:
         for outcome in self.run_jobs(jobs, show=True):
             for name in outcome.summary['classes']:
                 short = name.rsplit('.', 1)[-1]
-                yield Job(f'{outcome.job.file.name} {short}', outcome.job.file, only=(name,))
+                yield Job(f'{outcome.job.file.name} {short}', outcome.job.file, only=(name,),
+                          shard=self.shard)
 
     def all(self, by_class):
         # the largest files start first, so none of them runs on when all others are done
         files = sorted(self.files, key=lambda f: f.stat().st_size, reverse=True)
-        jobs = [Job(f.name, f, skip=self.alone(f)) for f in files]
+        jobs = [Job(f.name, f, skip=self.alone(f), shard=self.shard) for f in files]
         if by_class:
             jobs = list(self.class_jobs(jobs))
         self.run_jobs(jobs)
-        self.run_jobs([Job(f'{name} (alone)', file, only=(name,))
+        self.run_jobs([Job(f'{name} (alone)', file, only=(name,), shard=self.shard)
                        for file in self.files for name in self.alone(file)], alone=True)
 
     def totals(self, seconds):
         """Print the totals, the skipped tests and the failed jobs; the exit code."""
         data = [outcome.summary or {} for outcome in self.done]
         skipped = sorted(pair for d in data for pair in d.get('skipped', ()))
+        part = ' part {}/{}'.format(*self.shard) if self.shard else ''
         print(f"\nRan {sum(d.get('tests', 0) for d in data)} tests in {len(self.files)} files "
-              f'({self.mode}): {len(skipped)} skipped, {len(self.failed)} failed runs, {seconds:.1f} s')
+              f'({self.mode}{part}): {len(skipped)} skipped, {len(self.failed)} failed runs, {seconds:.1f} s')
         for test, reason in skipped:
             print(f'  skipped {test}: {reason}')
         for name in self.failed:
@@ -278,6 +312,8 @@ def main(argv=None):
                         help='run each test class in its own process')
     parser.add_argument('--retries', type=int, default=0, metavar='N',
                         help='retry failed tests up to N times (default: 0)')
+    parser.add_argument('--shard', type=shard_of, default=(), metavar='K/N',
+                        help='run part K of N: every Nth test of each file')
     sets = parser.add_mutually_exclusive_group()
     sets.add_argument('--integration', action='store_true',
                       help='run only the integration files (INTEGRATION)')
@@ -297,11 +333,13 @@ def main(argv=None):
         selected = set()
         if args.selection:
             selected = set(json.loads(args.selection.read_text(encoding='utf-8')))
-        return child(args.child, args.summary, args.only, args.skip, args.show, selected)
+        return child(args.child, args.summary, args.only, args.skip, args.show, selected,
+                     args.shard)
     start, root = time.monotonic(), Path(tempfile.mkdtemp(prefix='ap'))
     try:
         mode = 'all' if args.all else 'integration' if args.integration else 'unit'
-        tests = Run(args.tests.resolve(), max(args.jobs, 1), root, mode, retries=args.retries)
+        tests = Run(args.tests.resolve(), max(args.jobs, 1), root, mode, retries=args.retries,
+                    shard=args.shard)
         if not tests.files:
             print(f'no {mode} test files in {args.tests}')
             return 1

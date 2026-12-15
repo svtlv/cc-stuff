@@ -267,12 +267,39 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'(?m)^  FAILED  (.*)$', out)),
                          ['test_bad.py Bad', 'test_broken.py', 'test_exit.py'])
 
+    def test_the_parts_together_run_each_test_one_time(self):
+        self.write_good()
+        for part in '123':
+            code, out = self.call('--shard', f'{part}/3', alone=ALONE[:2])
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'(unit part {part}/3)', out)
+        self.assertEqual(Counter(r['id'].rsplit('.', 1)[1] for r in self.ran()),
+                         dict.fromkeys(('test_one', 'test_two', 'test_three', 'test_four',
+                                        'test_five', 'test_six'), 1))
+
+    def test_a_retry_in_a_part_runs_the_tests_that_failed(self):
+        self.write(recorded=RECORDED, test_retry=RETRY)
+        for part in '12':
+            code, out = self.call('--retries', '2', '--shard', f'{part}/2')
+            self.assertEqual(code, 0, out)
+        self.assertEqual(Counter(r['id'].rsplit('.', 1)[1] for r in self.ran()),
+                         {'test_pass': 1, 'test_one_retry': 2, 'test_two_retries': 3})
+
+    def test_a_part_that_does_not_exist_is_refused(self):
+        for text in ('0/3', '4/3', '1', 'a/b'):
+            with self.subTest(text=text), self.assertRaises(SystemExit), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.call('--shard', text)
+
     def test_a_folder_with_no_test_files_is_a_failure(self):
         self.assertEqual(self.call()[0], 1)
 
     def test_ci_and_the_repository_rules_name_the_script(self):
         workflow = (ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8')
-        self.assertIn('run: python scripts/run_tests.py --all --retries 2\n', workflow)
+        self.assertIn('run: python scripts/run_tests.py --all --retries 2 --shard ${{ matrix.part }}\n',
+                      workflow)
+        windows = re.findall(r'\{os: windows-latest, part: (\d+)/(\d+)\}', workflow)
+        self.assertEqual(windows, [(str(n), str(len(windows))) for n in range(1, len(windows) + 1)])
         rules = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         body = rules.split('\n## Running the Tests\n', 1)[1].split('\n## ', 1)[0]
         for text in ('python3 scripts/run_tests.py ', 'the CI command', '--integration', '--all', '`ALONE`',
