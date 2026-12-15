@@ -134,7 +134,8 @@ class RestoredState(RestoreCase):
              'login': {'tool': 'claude', 'since': CLOCK - 60, 'first': None, 'qid': None},
              'network': {'tool': 'claude', 'since': CLOCK - 60, 'slept': 0, 'pauses': 1,
                          'done': None, 'started': None},
-             'epic_file': 'docs/designs/20261210-cache.md'}
+             'epic_file': 'docs/designs/20261210-cache.md',
+             'repo_draft': {'path': f'docs/plans/autopilot-draft.{OLD}.MD', 'sha256': 'a' * 64}}
 
     @both_ways
     def test_every_key_of_a_lost_session_is_restored(self, start):

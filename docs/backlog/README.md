@@ -41,54 +41,58 @@ The linked records contain the requirements, status, and owner decisions. This o
 17. [End an agent process that hangs after its session ended](20261213-autopilot-agent-hangs-after-its-session.md) (P2).
     The runner waits for a `claude -p` that does not exit. With no chat, the flow then waits with no end.
 18. [Run the side work of the user in a routed subagent](20261213-autopilot-side-work-subagents.md) (P2).
-    The chat stays an orchestrator. Keep `AP route-agent` for it, or replace it, before item 39 removes that command.
+   The chat stays an orchestrator. Keep `AP route-agent` for it, or replace it, before [removing the worker path](20261211-autopilot-remove-the-worker-path-code.md).
 19. [Add a Telegram notifier](20261214-autopilot-telegram-notifier.md) (P2).
     A driver process like the watchdog sends questions, results and problems through a Telegram bot, as ralphex does, and answers a read-only `/status` command.
+20. [Validate effective settings before a run](20261215-autopilot-validate-settings-before-run.md) (P2).
+    Check the settings the run will use and suggest a fix for each invalid setting.
+21. [Apply recommendations to routine questions throughout a flow](20261215-autopilot-answer-routine-questions.md) (P2).
+    Apply safe recommendations immediately, including in preflight and during implementation.
 
 ## Next: remaining P3 work (`worth: yes`)
 
-20. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
-21. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
-22. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
-23. [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
+22. [Send a desktop notification on Windows](20261206-autopilot-windows-desktop-notification.md) (P3).
+23. [Use one name for the lock stale test hook](20261206-autopilot-lock-stale-hook-names.md) (P3).
+24. [Wait for an orphan pull request create in `design publish`](20261206-autopilot-design-publish-orphan-create.md) (P3).
+25. [Let `design merge` take a stopped story that has a ready pull request](20261206-autopilot-design-merge-stopped-story.md) (P3).
     `publish` records `published_status` as `stopped`, but `check_run` needs `done`. This is not the later-commit requirement above.
-24. [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
+26. [Add a prompt-free `agrouter quota` command](20261206-agrouter-prompt-free-quota-command.md) (P3).
     The new command needs the separate agrouter usage-reply fix. Then add the caller step in autopilot.
-25. [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
+27. [Let agrouter refuse a `url` or `api_key` from the repository config](20261206-agrouter-refuse-repository-classifier-key.md) (P3).
     The agrouter guard is separate from the existing driver check. Keep the current priority; the record does not prove exploitation.
-26. [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
-27. [Do not read `CLAUDE_CONFIG_DIR=~/.claude` as the default Claude folder](20261207-autopilot-claude-config-dir-default.md) (P3).
-28. [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
-29. [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
-30. [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
-31. [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
-32. [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
-33. [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
-34. [Do not read an unwrapped agent line that starts with `ERROR:` as a runner failure](20261209-autopilot-agent-error-line-false-update.md) (P3).
+28. [Make the agrouter Windows installer work with a PowerShell 7 module path](20261206-agrouter-installer-get-filehash.md) (P3).
+29. [Do not read `CLAUDE_CONFIG_DIR=~/.claude` as the default Claude folder](20261207-autopilot-claude-config-dir-default.md) (P3).
+30. [Let `AP stop` stop a session whose supervisor has not registered yet](20261207-autopilot-stop-during-start.md) (P3).
+31. [Keep the owner chat when a process with no chat id resumes a session](20261207-autopilot-resume-loses-owner.md) (P3).
+32. [Do not start a program of the repository folder on Windows](20261207-autopilot-windows-current-folder-lookup.md) (P3).
+33. [Keep the older autopilot tests away from the configs of the user](20261207-autopilot-older-tests-read-user-configs.md) (P3).
+34. [Take the URL of a new pull request only from its own line](20261209-autopilot-request-url-of-a-notice.md) (P3).
+35. [Show a notification when the iTerm session of the chat is gone](20261209-autopilot-iterm-missing-session.md) (P3).
+36. [Do not read an unwrapped agent line that starts with `ERROR:` as a runner failure](20261209-autopilot-agent-error-line-false-update.md) (P3).
     Unittest output gives a false `⚠` update. A marker on runner lines in ralphex could fix it.
-35. [Keep an answer that comes before the driver checks the outcome `asked`](20261211-autopilot-answer-before-asked-check.md) (P3).
+37. [Keep an answer that comes before the driver checks the outcome `asked`](20261211-autopilot-answer-before-asked-check.md) (P3).
     A fast answer to the question of a decision model settles `gave-up`, and the answer is lost.
-36. [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
+38. [Give the recommend test time before its auto answer](20261210-autopilot-recommend-test-deadline-race.md) (P3).
     Its 2 s question deadline passes before the `recommend` process starts, also when the test runs alone.
-37. [Let `design start` start an epic with no `gh` or `glab` when the driver runs it](20261210-autopilot-design-start-needs-gh.md) (P3).
+39. [Let `design start` start an epic with no `gh` or `glab` when the driver runs it](20261210-autopilot-design-start-needs-gh.md) (P3).
     The conductor can merge with no pull request, but `design start` refuses such a repository.
-38. [Check the worktree of a requeued story for an open merge](20261210-autopilot-requeue-open-merge.md) (P3).
+40. [Check the worktree of a requeued story for an open merge](20261210-autopilot-requeue-open-merge.md) (P3).
     A stopped fix model can leave a merge open, and the new plan starts on top of it.
-39. [Remove the worker-path code of the driver and the value `off` of `driver_steps`](20261211-autopilot-remove-the-worker-path-code.md) (P3).
+41. [Remove the worker-path code of the driver and the value `off` of `driver_steps`](20261211-autopilot-remove-the-worker-path-code.md) (P3).
     Story 14 turned the driver on by default; only the tests of the old worker path use `off` now.
-40. [Let the conductor continue a flow that `flow rebuild` made from the branches](20261211-autopilot-rebuild-has-no-conductor.md) (P3).
+42. [Let the conductor continue a flow that `flow rebuild` made from the branches](20261211-autopilot-rebuild-has-no-conductor.md) (P3).
     A rebuild with no mirror writes no conductor record, so `flow recover` gives worker items again.
-41. [Let the conductor continue a flow that autopilot 2.1.0 started](20261212-autopilot-adopt-a-flow-from-2-1-0.md) (P3).
+43. [Let the conductor continue a flow that autopilot 2.1.0 started](20261212-autopilot-adopt-a-flow-from-2-1-0.md) (P3).
     A flow from before the upgrade has no conductor record, so the chat runs its stories by hand.
-42. [Start the conductor again for a story that the user queues after the conductor ended](20261211-autopilot-requeue-after-the-conductor-ended.md) (P3).
+44. [Start the conductor again for a story that the user queues after the conductor ended](20261211-autopilot-requeue-after-the-conductor-ended.md) (P3).
     A `done` conductor record never starts again, so a failed story queued later has no conductor.
-43. [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
+45. [Let a flow start from an existing epic file, such as a converted svtlv design](20261211-autopilot-converted-epic-has-no-flow.md) (P3).
     The conductor starts an epic only from a task, so `autopilot-design --convert` ends with a ready file and no flow.
-44. [Check the headers of a real design session against a real ralphex log](20261209-autopilot-design-session-headers.md) (P3).
+46. [Check the headers of a real design session against a real ralphex log](20261209-autopilot-design-session-headers.md) (P3).
     The model line of a design session assumes `plan iteration N` and `plan review round N`.
-45. [Do not report a stall while the agent waits for a long command](20261213-autopilot-false-stall-in-a-long-command.md) (P3).
+47. [Do not report a stall while the agent waits for a long command](20261213-autopilot-false-stall-in-a-long-command.md) (P3).
     A test suite of more than 20 min gives a false `No output` line.
-46. [Keep the NoChat epic scenario alive after a restart of its fake runner](20261213-autopilot-epic-scenario-repeated-prompt.md) (P3).
+48. [Keep the NoChat epic scenario alive after a restart of its fake runner](20261213-autopilot-epic-scenario-repeated-prompt.md) (P3).
     The fake asks its prompt again after a restart, and the test answers only once.
 
 ## Value decision open (`worth: later`)

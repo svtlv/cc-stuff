@@ -1197,7 +1197,7 @@ class PreflightText(TextCase):
 
     def test_setup_returns_to_the_original_request(self):
         self.has(flat(PREFLIGHT, 'Running Setup From Another Skill'),
-                 'Keep the original request with its arguments',
+                 'Keep the original request, arguments and runner flags',
                  'After "Setup is complete", continue with the original request')
 
 
