@@ -1,5 +1,6 @@
 """scripts/run_tests.py with a small folder of fake test files."""
 import contextlib
+from collections import Counter
 import io
 import json
 from pathlib import Path
@@ -78,6 +79,25 @@ class Dead(unittest.TestCase):
     def test_dead(self):
         print('the last words', flush=True)
         os._exit(0)
+'''
+RETRY = '''
+from pathlib import Path
+from recorded import Recorded
+
+class Retry(Recorded):
+    def fail_until(self, previous_attempts):
+        records = Path(__file__).parent.glob(f'{self.id()}-*.ran')
+        self.assertGreaterEqual(len(list(records)), previous_attempts)
+
+    def test_pass(self):
+        pass
+
+    def test_one_retry(self):
+        self.fail_until(1)
+
+    def test_two_retries(self):
+        with self.subTest(part='setup'):
+            self.fail_until(2)
 '''
 ALONE = ('test_alpha.Alone', 'test_beta.Last', 'test_other.Gone')
 
@@ -164,6 +184,52 @@ class RunTests(unittest.TestCase):
         self.assertIn('the last words', out)
         self.assertIn('test_dead.py: the process wrote no summary (exit code 0)', out)
 
+    def test_each_retry_runs_only_tests_that_still_fail(self):
+        self.write(recorded=RECORDED, test_retry=RETRY, test_beta=BETA)
+        code, out = self.call('--retries', '2')
+        self.assertEqual(code, 0, out)
+        counts = Counter(record['id'] for record in self.ran())
+        self.assertEqual(counts, {'test_retry.Retry.test_pass': 1,
+                                  'test_retry.Retry.test_one_retry': 2,
+                                  'test_retry.Retry.test_two_retries': 3,
+                                  'test_beta.Beta.test_four': 1, 'test_beta.Beta.test_five': 1,
+                                  'test_beta.Last.test_six': 1})
+        self.assertRegex(out, r'(?m)^FAILED +test_retry\.py \(attempt 2 of 3\) +2 tests')
+        self.assertRegex(out, r'(?m)^ok +test_retry\.py \(attempt 3 of 3\) +1 tests')
+        self.assertIn('1 skipped, 0 failed runs', out)
+
+    def test_a_failure_after_two_retries_fails_the_run(self):
+        self.write(recorded=RECORDED, test_retry=RETRY.replace('self.fail_until(2)', 'self.fail_until(3)'))
+        code, out = self.call('--retries', '2', '--by-class', alone=('test_retry.Retry',))
+        self.assertEqual(code, 1, out)
+        ran = self.ran()
+        self.assertEqual(sum(r['id'].endswith('.test_two_retries') for r in ran), 3)
+        self.assertEqual(len({r['temp'] for r in ran}), 3)
+        self.assertRegex(out, r'(?m)^FAILED +test_retry\.Retry \(alone\) \(attempt 3 of 3\) +1 tests')
+        self.assertIn('  FAILED  test_retry.Retry (alone)\n', out)
+
+    def test_a_child_without_a_summary_retries_only_its_job(self):
+        self.write(recorded=RECORDED, test_beta=BETA, test_dead=DEAD)
+        code, out = self.call('--retries', '2')
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.ran()), 3)
+        self.assertEqual(out.count('the process wrote no summary'), 3)
+        self.assertIn('  FAILED  test_dead.py\n', out)
+
+    def test_an_import_error_retries_the_file_instead_of_a_synthetic_test(self):
+        self.write(recorded=RECORDED, test_import=textwrap.dedent('''
+            from pathlib import Path
+            marker = Path(__file__).with_suffix('.marker')
+            if not marker.exists():
+                marker.touch()
+                raise ImportError('try again')
+        ''') + BETA)
+        code, out = self.call('--retries', '2')
+        self.assertEqual(code, 0, out)
+        self.assertIn('ImportError: try again', out)
+        self.assertRegex(out, r'(?m)^ok +test_import\.py \(attempt 2 of 3\) +3 tests')
+        self.assertEqual(len(self.ran()), 3)
+
     def test_a_file_that_hangs_shows_its_log(self):
         self.write(test_dead=DEAD.replace('os._exit(0)', 'import time; time.sleep(60)'))
         with mock.patch.object(run_tests, 'LIMIT_S', 3):
@@ -199,14 +265,14 @@ class RunTests(unittest.TestCase):
         code, out = self.call('--by-class')
         self.assertEqual(code, 1)
         self.assertEqual(sorted(re.findall(r'(?m)^  FAILED  (.*)$', out)),
-                         ['test_bad.py Bad', 'test_broken.py _FailedTest', 'test_exit.py'])
+                         ['test_bad.py Bad', 'test_broken.py', 'test_exit.py'])
 
     def test_a_folder_with_no_test_files_is_a_failure(self):
         self.assertEqual(self.call()[0], 1)
 
     def test_ci_and_the_repository_rules_name_the_script(self):
         workflow = (ROOT / '.github/workflows/tests.yml').read_text(encoding='utf-8')
-        self.assertIn('run: python scripts/run_tests.py --all\n', workflow)
+        self.assertIn('run: python scripts/run_tests.py --all --retries 2\n', workflow)
         rules = (ROOT / 'AGENTS.md').read_text(encoding='utf-8')
         body = rules.split('\n## Running the Tests\n', 1)[1].split('\n## ', 1)[0]
         for text in ('python3 scripts/run_tests.py ', 'the CI command', '--integration', '--all', '`ALONE`',

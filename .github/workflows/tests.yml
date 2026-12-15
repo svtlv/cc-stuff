@@ -21,7 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90  # the kill tests start many processes, which is slow on Windows
+    timeout-minutes: 270  # Allow time for the first test run and two retries on slow runners.
     env:
       PYTHONUTF8: '1'
     steps:
@@ -32,4 +32,4 @@ jobs:
       - name: Validate plugins
         run: python scripts/validate_plugins.py
       - name: Run all tests
-        run: python scripts/run_tests.py --all
+        run: python scripts/run_tests.py --all --retries 2

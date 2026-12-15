@@ -205,7 +205,10 @@ class EpicRepo(FlowRepo):
         base = Path(self.tmp.name)
         self.remote = base / 'remote.git'
         git(base, 'init', '-q', '--bare', str(self.remote))
-        git(self.repo, 'remote', 'add', 'origin', 'git@github.com:o/r.git')
+        git(self.repo, 'remote', 'add', 'origin', str(self.remote))
+        # Seed the remote locally. Let Git write setup errors directly to the test log.
+        subprocess.run(['git', 'push', '-q', 'origin', self.branch], cwd=self.repo, check=True)
+        git(self.repo, 'remote', 'set-url', 'origin', 'git@github.com:o/r.git')
         fakebin = base / 'bin'
         fakebin.mkdir()
         self.calls = base / 'gh.jsonl'
@@ -216,7 +219,6 @@ class EpicRepo(FlowRepo):
         patcher = unittest.mock.patch.dict(os.environ, extra)
         patcher.start()
         self.addCleanup(patcher.stop)
-        git(self.repo, 'push', '-q', 'origin', self.branch)
         self.n = 0
 
     def untrack_config(self):
