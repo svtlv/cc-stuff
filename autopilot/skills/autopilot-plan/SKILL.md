@@ -1,17 +1,17 @@
 ---
 name: autopilot-plan
-description: This skill should be used when the user runs "/autopilot-plan" or "$autopilot-plan", or asks to "plan this with autopilot", "create an autopilot plan", "make an implementation plan for autonomous execution", "start planning only", "draft a plan for the runner", "plan it but don't implement yet", "turn this design doc into a plan" or "redesign this plan for autopilot". It starts the autonomous plan runner's interactive plan creation, relays every clarifying question, plan draft and question of the runner's own plan review (which reviewer, which findings to apply) to the user in order with a recommended answer that is taken when its response time passes without a reply, and finishes with a reviewed plan file in docs/plans/ without starting implementation. It also relays the runner's review of an existing plan file.
+description: This skill should be used when the user runs "/autopilot-plan" or "$autopilot-plan", or asks to "plan this with autopilot", "create an autopilot plan", "make an implementation plan for autonomous execution", "start planning only", "draft a plan for the runner", "plan it but don't implement yet", "turn this design doc into a plan" or "redesign this plan for autopilot". It starts interactive planning and applies the recommended answer to routine questions. It shows questions that need user input and links to the full draft when review needs user input. It finishes with a reviewed plan file in docs/plans/ without starting implementation. It also relays the runner's review of an existing plan file.
 argument-hint: "[task description | --redesign <file> | --review <file>] [-- extra runner flags]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent
 metadata:
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Autopilot Plan
 
-Create an implementation plan with the autonomous plan runner (ralphex) and
-walk the user through every step it asks about. Ralphex leads: it asks the
-questions, writes the drafts, writes the plan file and reviews it. This
+Create an implementation plan with the autonomous plan runner (ralphex).
+Show the questions that need user input. Ralphex asks the questions,
+writes the drafts, writes the plan file and reviews it. This
 chat is the watcher between ralphex and the user. Stop once the reviewed
 plan file exists. Do not start implementation: that is `autopilot-run`.
 
@@ -86,8 +86,8 @@ Pass `--flow` when the `autopilot` skill provides one. For `--review
 
 When the result has `plan_review: false`, the installed runner is older
 than v1.7.0-windows.4 and has no plan review. Say this once in the start
-line. Offer `autopilot-setup` to upgrade it after planning. Do not review
-the plan in another way.
+line. Offer to upgrade the runner after planning with
+[Autopilot Setup](../autopilot-setup/SKILL.md). Leave plan review to ralphex.
 
 Planning goes through the same command as the run: agrouter via
 `claude_command` (Claude setup) or the Codex wrapper (Codex setup), with
@@ -141,7 +141,7 @@ Handle each `PROMPT` in this fixed order, one prompt at a time:
    from the `PROMPT` line. Register again only when the user's words change
    it.
 2. Triage it per "Critical or Trivial" in `response-times.md`. A trivial
-   prompt (the draft, the plan review questions, a name, a choice the
+   prompt (a routine review, a name, or a choice the
    codebase settles) gets the answer now: `AP answer <session> --prompt
    <id> ... --by agent --reason "trivial: <why>"`. Post one `⏩` line and go to step 5.
 3. Show a critical prompt in plain text with numbered options, the
@@ -163,21 +163,18 @@ Handle each `PROMPT` in this fixed order, one prompt at a time:
 read the relevant code briefly when the choice depends on it. Answer with
 `--choice N` or `--text`.
 
-**`draft`** — Read the `draft:` file once. Recommend `accept`, or `revise` with
-the concrete gaps found (a missing requirement, a wrong file, no tests).
-The draft is trivial: answer it at once and post one `⏩` line with the
-title, the task count and the file path. Show the full digest and ask only
-when the draft is critical: it takes an approach the user did not agree
-to. The digest has the title, one line of
-overview, the task list as a table (task number, title, step count), the
-validation commands and the file path. The draft gets no review by another
-model: ralphex reviews the plan file after it is written.
+**`draft`** — Read the linked Markdown file in the configured plans folder.
+Recommend `accept` or `revise` with the changes needed. Use the critical
+and trivial rules above. For a trivial review, apply the recommendation
+and include the file link in the `⏩` line. For a critical review, explain
+and summarize the plan before the timed question. Include a clickable link
+to the full file. Follow "Reports for the User" in `report.md`.
 
 | Option | Answer |
 |---|---|
 | Accept | `--action accept` |
 | Revise with feedback | `--action revise --text-file <file>` |
-| Edit the draft directly | tell the user to edit the `edit copy:` file (or make the edits they dictate there), then `--action edited` |
+| Edit the draft directly | Edit the linked draft file, then reply `edited` (`--action edited`) |
 | Reject | `--action reject` (ends planning without a plan) |
 
 **Plan review** (`PROMPT ... plan review: which reviewer` or `which
@@ -232,6 +229,8 @@ start `AP plan` again with the same description and `--flow`. Stop only
 when recovery needs the user or 3 rounds are used.
 
 **`DONE`** — Continue to Step 5 with the `plan file:` path.
+Use this link after approval. The supervisor removes the review copy after
+the runner saves the plan and finishes, if the review copy has no local edits.
 
 When the user writes while `AP next` runs, answer them at once from what
 the chat already knows. Do not start a second `AP next`.
@@ -275,7 +274,7 @@ follows a question. Never use a blocking dialog for a timed question.
 
 | Question | Kind |
 |---|---|
-| A critical `question`, `choice`, `yesno` or `draft` prompt of the runner (Step 4) | Timed: plain text, then the notification |
+| A critical `draft`, `question`, `choice` or `yesno` prompt of the runner (Step 4) | Timed: plain text, then the notification |
 | Resume or stop an active session (Step 2), "Plan ready. Any changes?" (Step 5), an optional setup item or update (Step 0) | Timed: plain text, then the notification |
 | The task description (Step 1), a required setup item (Step 0), a `text` prompt, which plan to pick | Untimed: a dialog only when the user wrote in the last 5 minutes, else plain text |
 

@@ -106,9 +106,12 @@ class ScanMixin:
             if phase == 'external review' and self.state.get('skip_external'):
                 self.break_external_review()
             return
-        m = re.search(r'created (\S+\.md)\s*$', line)
+        created_plan = re.match(r'^plan creation completed in [^,]+, created (.+\.md)\s*$', line)
+        m = created_plan or re.search(r'created (\S+\.md)\s*$', line)
         if m and self.meta['kind'] == 'plan' and not design:  # an epic is no plan (scan_design)
             self.state['plan_file'] = m.group(1)
+            if created_plan:
+                self.created_document = m.group(1)
             self.save()
         if self.scan_model(line):
             return
@@ -230,7 +233,8 @@ class ScanMixin:
             return True
         m = DESIGN_RESULT_RE.match(line)
         if m:
-            self.event('design-written', path=self.take_epic_file(m.group(2)), elapsed=m.group(1))
+            self.created_document = self.take_epic_file(m.group(2))
+            self.event('design-written', path=self.created_document, elapsed=m.group(1))
             return True
         m = DESIGN_REVIEW_DONE_RE.match(line)
         if m:

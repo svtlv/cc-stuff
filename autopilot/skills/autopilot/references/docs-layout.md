@@ -6,20 +6,26 @@ and the backlog README skeleton.
 
 | Folder | Holds | Made by |
 |---|---|---|
-| `docs/designs/` | Epics: `<YYYYMMDD>-<slug>.md` design documents | the design step of the runner (`AP design create`), which the conductor starts |
+| `docs/designs/` | Draft and approved epic designs | the design step of the runner (`AP design create`), which the conductor starts |
 | `docs/designs/completed/` | Finished epics | `AP design publish` |
-| `docs/plans/` (the runner's `plans_dir`) | Stories: one ralphex plan per story or SIMPLE task | `AP plan` |
+| `docs/plans/` (the runner's `plans_dir`) | Draft and approved plans for stories and SIMPLE tasks | `AP plan` |
 | `docs/plans/completed/` | Plans that the runner finished and moved | the runner |
 | `docs/backlog/` | Backlog items and `README.md` (`backlog.md`) | `AP backlog add` |
 | `docs/architecture/` | Optional: architecture notes for every plan | the team |
 
 ## Why Designs Are Not in the Plans Folder
 
-The runner reads every Markdown file in `plans_dir` as a plan: it offers
+The runner reads files that end in `.md` in `plans_dir` as plans. It offers
 them when it picks a plan, and it moves finished ones to `completed/`. An
 epic in that folder would show up as a plan. So `docs/designs/` is never
 inside `plans_dir`. `AP layout` reports a `plans_dir` that holds
 `docs/designs/` as a problem.
+
+Drafts are Markdown files with the name `autopilot-draft.<session>.MD`.
+They stay in the same folder while you review and revise them. The runner
+offers approved `.md` files when it asks you to select a plan or epic.
+Autopilot removes an unchanged review copy after the runner saves the
+approved document and finishes successfully.
 
 ## Finished Epics
 

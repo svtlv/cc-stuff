@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-run" or "$
 argument-hint: "<plan file> [-- extra runner flags such as --tasks-only]"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion, Agent, CronCreate, CronDelete
 metadata:
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Autopilot Run
@@ -56,8 +56,8 @@ Without a path, list `*.md` files in the plans directory
 (`cli_config.effective.plans_dir` from `doctor`, default `docs/plans`),
 skipping `completed/`, newest first. Ask which to run. With several plans
 there is no default (`plan_pick` waits); with exactly one, recommend it
-with the `preflight` response time. When none exist,
-offer the `autopilot-plan` skill.
+with the `preflight` response time. If there is no plan, offer to create
+one with Autopilot Plan.
 
 Check it before anything else: `AP check-plan <path>`, then act on the
 verdict per `plan-check.md`:
@@ -66,13 +66,12 @@ verdict per `plan-check.md`:
 |---|---|
 | `ready` | Step 2. |
 | `warnings` | List them; run as is or redesign (`plan_check` response time). |
-| `redesign` | Say why the runner cannot use it; recommend redesigning with `autopilot-plan` (default after 15 min) or stop. Never run it as is. |
+| `redesign` | Explain why the runner cannot use the plan. Recommend redesign (default after 15 min) or stop. |
 | `status: complete` | Offer review only (`-- --review`) or stop. |
 
-A redesign follows `../autopilot-plan/SKILL.md` with `--redesign <path>`
-and the same `--flow`, then checks the new plan again and comes back here
-with it: show its digest (title, task table) and continue with Step 2. The
-original file stays untouched.
+Follow [Autopilot Plan](../autopilot-plan/SKILL.md) with `--redesign <path>`
+and the same `--flow`. Check the new plan. Show its summary and link.
+Continue with Step 2 when the plan passes the check.
 
 ## Step 2 — Preflight
 
@@ -217,9 +216,10 @@ Always, whatever the outcome. Publish first ("Publish" below: push the
 branch, open a pull request against the branch the run started from), then
 follow "Reports for the User" in `report.md` and the parts below it, with
 `AP report --flow <id>`: first every decision
-made without the user (`without_user`), then the goal and what was done
-(`explain-summarize` on the branch changes, plan tasks and their
-status), then only the open items that need the user. Note where the plan went when the runner moved it to `completed/`.
+made without the user (`without_user`), then the goal and what was done.
+Explain and summarize the branch changes, plan tasks and their status.
+End with the open items that need the user. Include a link to the plan
+in `completed/` if the runner moved it there.
 Then run `AP mark-reported --flow <flow>` (the supervisor stops waking) and
 delete the chat wake cron job if one was made. Stop the watcher of the run and
 do not start a new one.

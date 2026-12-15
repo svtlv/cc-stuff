@@ -291,8 +291,8 @@ def agent_rows(repo, cfg, executor, checks, cli_args, env, sandbox=None):
 
 
 def local_rows(repo, cfg, routed, cli_args, env):
-    """The items of the gate that need only files: the key, the configs, the notifications and
-    the config changes."""
+    """The items of the gate that need only files: the key, the place of the classifier settings,
+    the configs, the notifications and the config changes."""
     groups, rows = [], []
     if routed:
         try:
@@ -301,6 +301,14 @@ def local_rows(repo, cfg, routed, cli_args, env):
         except (OSError, ValueError):  # the text of the error can hold a value
             rows.append(row('classifier_key', None, 'autopilot cannot read a router config, so '
                                                     'it cannot check the classifier API key'))
+    if repo and routed:
+        try:
+            groups.append(('router_place', 'the classifier address and key are not in the '
+                                           'repository config',
+                           gate.router_place_items(repo, routed)))
+        except (OSError, ValueError):
+            rows.append(row('router_place', None, 'autopilot cannot read .agrouter/config of this '
+                                                  'repository, so it cannot check its settings'))
     if repo:
         groups.append(('repo_configs', 'the repository configs are there',
                        gate.config_items(repo, cfg)))

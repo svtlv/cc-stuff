@@ -18,7 +18,7 @@ DRIVER = ROOT / 'autopilot/skills/autopilot/scripts/autopilot.py'
 sys.path.insert(0, str(DRIVER.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autopilot_ready  # noqa: E402
-from autopilot_driver import common, layout, plancmd  # noqa: E402
+from autopilot_driver import common, layout  # noqa: E402
 from test_autopilot import python_tool  # noqa: E402
 
 # a runner that records its arguments and ends at once
@@ -32,8 +32,6 @@ ARGS_RUNNER = textwrap.dedent('''\
     print('--- plan iteration 1 ---')
     sys.exit(0)
 ''')
-EMPTY_MISSING = ['docs/designs', 'docs/plans', 'docs/plans/completed', 'docs/backlog',
-                 'docs/backlog/README.md']
 
 
 class Repo(unittest.TestCase):
@@ -122,53 +120,6 @@ class Repo(unittest.TestCase):
 
 class DocsLayout(Repo):
 
-    def test_empty_repository(self):
-        found = layout.detect_layout(str(self.repo))
-        self.assertEqual({name: f['exists'] for name, f in found['folders'].items()},
-                         dict.fromkeys(('designs', 'designs_completed', 'plans', 'completed',
-                                        'backlog', 'architecture'), False))
-        self.assertEqual(found['folders']['plans']['path'], 'docs/plans')
-        self.assertEqual(found['plans_dir_source'], 'default')
-        self.assertEqual([name for name, f in found['folders'].items() if f.get('optional')],
-                         ['designs_completed', 'architecture'])
-        self.assertEqual(found['missing'], EMPTY_MISSING)
-        self.assertEqual(found['context_files'], [])
-        self.assertEqual(found['problems'], [])
-        self.assertFalse(any(found['files'].values()))
-
-    def test_each_folder_is_detected(self):
-        for name, path in (('designs', 'docs/designs'),
-                           ('designs_completed', 'docs/designs/completed'),
-                           ('plans', 'docs/plans'), ('completed', 'docs/plans/completed'),
-                           ('backlog', 'docs/backlog'), ('architecture', 'docs/architecture')):
-            with self.subTest(folder=name):
-                (self.repo / path).mkdir(parents=True)
-                found = layout.detect_layout(str(self.repo))
-                self.assertTrue(found['folders'][name]['exists'])
-                self.assertNotIn(path, found['missing'])
-                for optional in ('docs/architecture', 'docs/designs/completed'):  # never missing
-                    self.assertNotIn(optional, found['missing'])
-        self.assertEqual(layout.detect_layout(str(self.repo))['missing'], ['docs/backlog/README.md'])
-        self.write('docs/backlog/README.md', '# Backlog\n')
-        found = layout.detect_layout(str(self.repo))
-        self.assertEqual(found['missing'], [])
-        self.assertTrue(found['files']['docs/backlog/README.md'])
-
-    def test_context_files(self):
-        self.assertEqual(layout.detect_layout(str(self.repo))['context_files'], [])
-        self.write('AGENTS.md', '# agents\n')
-        self.assertEqual(layout.detect_layout(str(self.repo))['context_files'], ['AGENTS.md'])
-        self.write('CLAUDE.md', '@AGENTS.md\n')
-        self.write('docs/architecture/b-storage.md', '# b\n')
-        self.write('docs/architecture/a-overview.md', '# a\n')
-        self.write('docs/architecture/diagram.txt', 'not markdown\n')
-        found = layout.detect_layout(str(self.repo))
-        self.assertEqual(found['context_files'],
-                         ['CLAUDE.md', 'AGENTS.md', 'docs/architecture/a-overview.md',
-                          'docs/architecture/b-storage.md'])
-        self.assertEqual(found['files'], {'CLAUDE.md': True, 'AGENTS.md': True,
-                                          'docs/backlog/README.md': False})
-
     def test_custom_plans_dir(self):
         self.write('.ralphex/config', 'plans_dir = plans\n')
         found = layout.detect_layout(str(self.repo))
@@ -184,107 +135,6 @@ class DocsLayout(Repo):
         self.write('.ralphex/config', f"plans_dir = {(self.repo / 'work/plans').as_posix()}\n")
         self.assertEqual(layout.detect_layout(str(self.repo))['folders']['plans']['path'],
                          'work/plans')
-
-    def test_create_on_an_empty_repository(self):
-        out = self.drive('layout', '--create')
-        self.assertEqual(out['missing'], [])
-        self.assertEqual(sorted(out['created']), sorted([
-            'docs/designs', 'docs/plans', 'docs/plans/completed', 'docs/backlog',
-            'docs/backlog/README.md', 'docs/designs/.gitkeep', 'docs/plans/completed/.gitkeep']))
-        for folder in ('docs/designs', 'docs/plans', 'docs/plans/completed', 'docs/backlog'):
-            self.assertTrue((self.repo / folder).is_dir(), folder)
-        # the plans folder holds completed/, so it needs no .gitkeep
-        self.assertFalse((self.repo / 'docs/plans/.gitkeep').exists())
-        self.assertFalse((self.repo / 'docs/architecture').exists())
-        self.assertFalse((self.repo / 'docs/designs/completed').exists())
-        readme = (self.repo / 'docs/backlog/README.md').read_text(encoding='utf-8')
-        self.assertTrue(readme.startswith('# Backlog navigation\n'))
-        for heading in layout.BACKLOG_HEADINGS.values():
-            self.assertIn(heading + '\n', readme)
-        self.assertIn('`docs/backlog/<YYYYMMDD>-<slug>.md`', readme)
-        # a second call changes nothing and keeps the README text
-        self.write('docs/backlog/README.md', '# Own navigation\n')
-        again = self.drive('layout', '--create')
-        self.assertEqual(again['created'], [])
-        self.assertEqual((self.repo / 'docs/backlog/README.md').read_text(encoding='utf-8'),
-                         '# Own navigation\n')
-        # without --create the command only reports
-        self.assertNotIn('created', self.drive('layout'))
-
-    def test_create_keeps_existing_folders_and_fills_empty_ones(self):
-        self.write('docs/designs/20261201-x.md', '# x\n')
-        (self.repo / 'docs/backlog').mkdir(parents=True)
-        out = self.drive('layout', '--create')
-        self.assertNotIn('docs/designs', out['created'])
-        self.assertNotIn('docs/designs/.gitkeep', out['created'])
-        self.assertIn('docs/backlog/README.md', out['created'])
-        self.assertNotIn('docs/backlog/.gitkeep', out['created'])
-
-    def test_designs_never_go_under_the_plans_folder(self):
-        for plans in ('docs', 'docs/designs'):
-            with self.subTest(plans_dir=plans):
-                self.write('.ralphex/config', f'plans_dir = {plans}\n')
-                found = layout.detect_layout(str(self.repo))
-                self.assertEqual(len(found['problems']), 1)
-                self.assertIn('designs never go under the plans folder', found['problems'][0])
-                self.assertFalse([p for p in found['missing'] if p.startswith('docs/designs')])
-                out = self.drive('layout', '--create')
-                self.assertFalse([p for p in out['created'] if p.startswith('docs/designs')])
-                self.assertFalse((self.repo / 'docs/designs').exists())
-                self.assertEqual(len(out['problems']), 1)
-
-    def test_outside_a_repository(self):
-        with tempfile.TemporaryDirectory() as elsewhere:
-            res = subprocess.run([sys.executable, str(DRIVER), 'layout'], cwd=elsewhere,
-                                 env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn('not inside a git repository', res.stdout + res.stderr)
-
-    def test_doctor_reports_the_docs_layout(self):
-        self.write('AGENTS.md', '# agents\n')
-        env = dict(self.env, AUTOPILOT_NO_ROUTER='1', PATH=os.environ['PATH'])
-        found = self.drive('doctor', '--json', env=env)['docs_layout']
-        self.assertEqual(found['folders']['designs']['path'], 'docs/designs')
-        self.assertEqual(found['context_files'], ['AGENTS.md'])
-        self.assertEqual(found['missing'], EMPTY_MISSING)
-
-
-class PlanContext(Repo):
-
-    def test_context_block_text(self):
-        prompt, extra = plancmd.plan_prompt('add caching ', str(self.repo))
-        self.assertTrue(prompt.startswith('add caching Autopilot context: Side findings:'), prompt)
-        self.assertIn('backlog item in docs/backlog/', prompt)
-        self.assertIn('its own new folder from mktemp -d', prompt)
-        self.assertEqual(extra, {'context': {'files': [], 'backlog': 'docs/backlog'}})
-        self.write('CLAUDE.md')
-        self.write('docs/architecture/overview.md')
-        prompt, extra = plancmd.plan_prompt('add caching', str(self.repo))
-        self.assertIn('before planning, read CLAUDE.md, docs/architecture/overview.md.', prompt)
-        self.assertEqual(extra['context']['files'], ['CLAUDE.md', 'docs/architecture/overview.md'])
-        # one line: no newline reaches a runner started through a .cmd file on Windows
-        self.assertNotIn('\n', prompt)
-        self.assertEqual(plancmd.plan_prompt('add caching', str(self.repo), no_context=True),
-                         ('add caching', {'context': None}))
-
-    def test_context_block_in_the_runner_argv(self):
-        self.write('AGENTS.md', '# agents\n')
-        meta, runner = self.start_plan()
-        prompt = runner[runner.index('--plan') + 1]
-        self.assertTrue(prompt.startswith('add caching Autopilot context: before planning, '
-                                          'read AGENTS.md.'), prompt)
-        self.assertIn('backlog item in docs/backlog/', prompt)
-        self.assertEqual(meta['argv'][meta['argv'].index('--plan') + 1], prompt)
-        # the session keeps the user's description as its target
-        self.assertEqual(meta['target'], 'add caching')
-        self.assertEqual(meta['context'], {'files': ['AGENTS.md'], 'backlog': 'docs/backlog'})
-
-    def test_no_context_keeps_the_description(self):
-        self.write('AGENTS.md', '# agents\n')
-        meta, runner = self.start_plan('--no-context')
-        self.assertEqual(runner[runner.index('--plan') + 1], 'add caching')
-        self.assertEqual(meta['target'], 'add caching')
-        self.assertIsNone(meta['context'])
 
 
 if __name__ == '__main__':

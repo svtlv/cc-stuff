@@ -219,13 +219,15 @@ class EpicCase(simple.ScenarioCase):
         # the decision model answered the planner question of each session, with no question
         self.assertEqual(sorted(self.decisions()), [
             ('design-prompt', 'settled', 'answered', ['rule']),
-            *[('plan-prompt', 'settled', 'answered', ['rule'])] * 3])
+            ('design-prompt', 'settled', 'asked', ['rule']),
+            *[('plan-prompt', 'settled', 'answered', ['rule'])] * 3,
+            *[('plan-prompt', 'settled', 'asked', ['rule'])] * 3])
         self.assertEqual(sorted((e['text'], e['reason']) for e in self.log(trivial=True)), [
             ('Which digest store? → SQLite', 'trivial: no new service'),
             *[(f'Which test tool for story {sid}? → unittest', 'trivial: no new service')
               for sid in STORIES]])
         self.assertEqual(sorted(c['event'] for c in lines(self.model_calls)),
-                         ['design-prompt', *['plan-prompt'] * 3])
+                         [*['design-prompt'] * 2, *['plan-prompt'] * 6])
         self.assertEqual([len(found) for found in self.starts()], [1, 3, 3])  # no second start
 
     def asked_questions(self):

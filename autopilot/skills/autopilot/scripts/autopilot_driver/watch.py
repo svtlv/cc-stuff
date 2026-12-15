@@ -472,8 +472,8 @@ def next_text(out, sdir, worker=None):
             lines.append(f'  {i}. {one_line(opt)}')
         reply = f"answer: {ap} answer {sid} --prompt {w.get('id')}"
         if w['kind'] == 'draft':
-            lines.append(f"draft: {w.get('draft_file')}")
-            lines.append(f"edit copy: {w.get('edited_file')}")
+            if w.get('edited_file') or w.get('draft_file'):
+                lines.append(f"draft: {w.get('edited_file') or w['draft_file']}")
             if w.get('problems_file'):  # the check problems of a design draft (scan_draft_problems)
                 lines.append(f"format problems: {w['problems_file']}")
             lines.append(f'{reply} --action accept | --action revise --text "..." '

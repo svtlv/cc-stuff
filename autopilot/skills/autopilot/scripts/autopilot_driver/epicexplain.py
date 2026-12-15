@@ -2,9 +2,7 @@
 
 The file is `<flow folder>/epic-explain.md`.
 
-Open question 18 (who writes the explanation of the epic): the driver writes it, with the compact
-built-in report of "Finding explain-summarize" in `hosts.md` and no model start. The user can ask
-the chat for `explain-summarize` after.
+The driver writes the compact report from `hosts.md` without starting a model.
 
 The file has the goal in two sentences (from the `Goal` section of the epic), a summary, the story
 table (story, title, depends on, done when), the waves of `design check`, an ASCII graph with its
@@ -252,7 +250,7 @@ def render(flow, path, rel, data):
     out += questions or ['No open question names a story.']
     out += ['', '### Decisions Made Without the User', '']
     out += decisions or ['No decision was made without the user.']
-    out += ['', f'The epic file: `{rel}`.', '']
+    out += ['', f'[Read the full epic](<{path.as_posix()}>).', '']
     return '\n'.join(out)
 
 

@@ -88,7 +88,9 @@ are timed by the driver, so they fire even when the chat is idle:
    Then triage it ("Critical or Trivial" in `response-times.md`): answer a
    trivial prompt now with `--prompt <id> --by agent --reason "trivial: ..."`,
    post one `⏩` line and skip steps 3–4.
-3. Show a critical prompt as **plain text**, never in a blocking dialog, so the monitor keeps
+3. For a critical plan or design review, explain and summarize the Markdown before the question.
+   Link to the full file ("Reports for the User" in `report.md`).
+   Show a critical prompt as **plain text**, so the monitor keeps
    running ("Showing a Question" in `hosts.md`): question, numbered options,
    the recommended one marked, the clock time of the auto-answer from the
    `PROMPT` line ("Asking" in `response-times.md`), and the worker that

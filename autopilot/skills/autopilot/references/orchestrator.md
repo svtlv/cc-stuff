@@ -148,9 +148,20 @@ chat watches the flow, the conductor starts it, so the flow goes on. Every
 queue question is timed, so follow "Showing a Question" in `hosts.md`: plain
 text, a push notification, the text as the last part, and the turn ends.
 
-1. Read the details first. When the question has a `details:` file, read it
-   and show its content in short form (an explanation, a draft or a diff
-   summary) before the question. Keep the file path in that short form.
+1. When the question has a `Draft:` file, read the full Markdown and the
+   format problems in `Details:`, if present. A question from a decision
+   model already needs the user's input. For a review from the driver that
+   the user has yet to see, apply "Critical or Trivial" in `response-times.md`.
+
+   If the review is trivial, use `AP question answer <qid> --by agent
+   --reason "trivial: <why>"` and the applicable `--action`. For `revise`,
+   include the feedback with `--text`. Post one `⏩` line with the answer,
+   reason and link. Continue watching.
+
+   For a critical review, explain and summarize the document. Include its
+   link before the question. Follow "Reports for the User" in `report.md`.
+   If the question has a `Details:` file, show its main points. If those
+   details explain a plan or an epic, keep the link to that document.
 2. Run `AP question shown <qid> --nudge`, with `--notify` when the host has
    no push tool. The timer starts now, and the driver prints the final
    `text`: the question, the numbered options, the recommendation with its
@@ -185,16 +196,17 @@ default. This includes the answer to an unrelated message of the user.
 
 ## The Design-Review Question
 
-The design session (`ralphex --design`) first shows its draft as a queue
-question. Relay it as each question. The conductor then checks the epic file
-and asks the design-review question: "Start the stories of this epic?".
+The design session (`ralphex --design`) first prepares its draft for review.
+If the review needs user input, show the summary and link to the Markdown
+file in `docs/designs/`. The driver updates the same file after `revise`.
+After acceptance, the conductor checks the epic file and asks the
+design-review question "Start the stories of this epic?".
 
 The explanation comes before the question. The conductor writes
 `<flow_dir>/epic-explain.md` with no model: the compact built-in report
 ("Reports for the User" in `report.md`). That file is the `--details-file`
 of the question: the design-review details file. Read the file and show it
-in short form, with the file path, before the question. The user can ask the
-chat for `explain-summarize` on the epic after that.
+in short form, with a clickable link to the full epic, before the question.
 
 A yes records the Git blob hash of the file as the accepted revision.
 `design start` takes only that revision. A file changed after the yes

@@ -7,12 +7,9 @@ the final report and the pull request description.
 
 This part is the single source of the rule. Other files link to it.
 
-Each report that explains something to the user has one style, in Claude Code,
-Codex and every other host:
-
-- the layout of code-explainer's `explain-summarize` ("Finding
-  explain-summarize" in `hosts.md`, also for a host without that skill);
-- ASD-STE100 Simplified Technical English ("Output Language" in `../SKILL.md`).
+Ask the host to explain and summarize the subject in plain language. See
+"Choosing a Skill by Its Task" in `hosts.md`. Write in ASD-STE100 Simplified
+Technical English ("Output Language" in `../SKILL.md`).
 
 ```
 title, one or two sentences ─► Summary ─────────────► Explanation
@@ -24,14 +21,14 @@ the details of the same points.
 
 | Report | Style | Made in |
 |---|---|---|
-| Explanation of an epic (design) or a plan | `explain-summarize` | `orchestrator.md`, `driver.md`, `../../autopilot-design/SKILL.md` |
-| Final report | `explain-summarize`, inside the parts of "Layout" below. "Decided without you" stays first | `orchestrator.md`, `../SKILL.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `../../autopilot-run/SKILL.md` |
-| Report of a setup | `explain-summarize` | `preflight.md`, `../../autopilot-setup/SKILL.md`, `../../autopilot-setup/references/final-check.md` |
-| Report of a failure or a recovery | `explain-summarize` | `recovery.md` |
-| Report of a limit | `explain-summarize` | `limits.md` |
-| Report of a plan check | `explain-summarize` | `plan-check.md` |
-| Report of a review | `explain-summarize` | `reviews.md` |
-| "What did it build?" | `explain-summarize` | `control.md` |
+| Explanation of an epic (design) or a plan | Explain and summarize. Link to the full Markdown file | `orchestrator.md`, `driver.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `monitoring.md` |
+| Final report | Explain and summarize in the parts of "Layout" below. "Decided without you" stays first | `orchestrator.md`, `../SKILL.md`, `../../autopilot-design/SKILL.md`, `../../autopilot-plan/SKILL.md`, `../../autopilot-run/SKILL.md` |
+| Report of a setup | Explain and summarize | `preflight.md`, `../../autopilot-setup/SKILL.md`, `../../autopilot-setup/references/final-check.md` |
+| Report of a failure or a recovery | Explain and summarize | `recovery.md` |
+| Report of a limit | Explain and summarize | `limits.md` |
+| Report of a plan check | Explain and summarize | `plan-check.md` |
+| Report of a review | Explain and summarize | `reviews.md` |
+| "What did it build?" | Explain and summarize | `control.md` |
 | Status of all stories | Its own short layout | `monitoring.md` |
 | Update lines, questions, short answers and the pull request description | Their own formats: they are not reports | Each file that has one |
 
@@ -39,8 +36,8 @@ the details of the same points.
   says.
 - The length follows the size of the subject. A small report has a few bullets
   and one short explanation.
-- The rule adds no new report. With `decide = 0`, there is still no plan
-  explanation.
+- With `decide = 0`, skip the explanation before implementation. Show the
+  draft summary if the review needs user input.
 - A question after a report is still the last part of the message ("Showing a
   Question" in `hosts.md`).
 
@@ -99,17 +96,17 @@ commits are empty when its branch is gone too. A flow that stopped before any ru
 the epic) has an empty `sessions` list; the report then comes from the
 flow state, the decisions and the questions.
 
-For "what was done", use `explain-summarize` on the branch changes (`branch`
-or `changes` target). Put its Summary and its Explanation into part 2 of the
+For "what was done", explain and summarize the branch changes. Put the
+Summary and Explanation into part 2 of the
 layout, without its title. A flow with no code changes uses its plan or its
 epic as the target, in short form.
 
 ## Pull Request Description
 
 `AP publish` takes it as `--body-file`. Write it before publishing, in the
-same Simplified Technical English, short. For "What changed", use
-code-explainer's `summarize` on the branch when it is available. Otherwise
-read the diff of the main files and summarize them directly.
+same Simplified Technical English, short. For "What changed", ask the host
+to summarize the branch changes. If there is no matching skill, read the
+diff of the main files and summarize it.
 
 ```
 ## Goal
@@ -164,7 +161,7 @@ For both, "How to change it" is "nothing to do". Neither is an open item.
 **Goal:** one or two sentences: the task as the user gave it, and the
 plan file path.
 
-**What was done:** the branch changes in the style of `explain-summarize`:
+**What was done:** explain and summarize the branch changes.
 
 ### Summary
 Short bullets, each with a link to the code.

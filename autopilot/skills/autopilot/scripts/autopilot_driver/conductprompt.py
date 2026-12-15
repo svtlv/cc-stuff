@@ -9,7 +9,7 @@ key of the prompt (`handled_key`), so no prompt is asked twice, also after a kil
     a review pick, a findings    posts the Story 3 default  a rule of the user       default,
     question                     at once                    (conductrules), else a   rule or
                                                             `review-choice` decision the ref
-    the draft                    queue question `design`    queue question `draft`   the qid
+    document review              decision `design-prompt`   decision `plan-prompt`   ref or qid
     the draft, a change request  nothing: `changeapply.revise_draft` answers it      change
     of the user is open
     `Start the first story now?` nothing: the supervisor answers                     -
@@ -17,9 +17,8 @@ key of the prompt (`handled_key`), so no prompt is asked twice, also after a kil
     a login prompt               nothing: the user logs in                           -
     each other prompt            decision `design-prompt`   decision `plan-prompt`   the ref
 
-Note: only the review prompts, the draft question and the event names differ between the two
-kinds. The rules of the user answer a plan review prompt with no model; with no rule a decision
-model picks.
+The rules of the user answer a plan review prompt with no model. A document review uses the
+queue when no review file is available or the decision gives up.
 
 A prompt of a story run session goes to `ask_run`: one queue question (policy key `runtime`)
 with the safe answer as its recommendation, no model.
@@ -60,7 +59,7 @@ import json
 from typing import NamedTuple, Optional
 
 from . import (
-    answers, capabilities, changes, common, conductrec, conductrules, decide, flows, gate,
+    answers, capabilities, changes, common, conductrec, conductrules, decide, decidejob, flows, gate,
     questions, simplestory)
 from .patterns import PLAN_CONTINUE_Q, START_STORY_Q
 from .supervisor.prompts import fallback_answer
@@ -79,10 +78,10 @@ class Kind(NamedTuple):
     stop_reason: str             # the reason of the action `stop`
 
 
-DESIGN = Kind('design', 'design-prompt', None, 'Accept the epic draft?', 'design',
+DESIGN = Kind('design', 'design-prompt', None, *decidejob.DRAFT_REVIEWS['design-prompt'],
               'the design session drafted the epic; the design check runs on the written file',
               'design decision stopped')
-PLAN = Kind('plan', 'plan-prompt', 'review-choice', 'Accept the plan draft?', 'draft',
+PLAN = Kind('plan', 'plan-prompt', 'review-choice', *decidejob.DRAFT_REVIEWS['plan-prompt'],
             'the plan session of the story drafted its plan; the plan check runs on the '
             'written file', 'plan decision stopped')
 SENDER = decide.DRIVER          # the sender of the draft question: the conductor is the driver
@@ -263,7 +262,7 @@ def handle(flow, sid, waiting, rec, kind=DESIGN):
     what = kind_of(waiting, kind)
     if what in ('login', 'supervisor'):
         return {'did': what, 'key': key}
-    if what == 'decision':
+    if what == 'decision' or (what == 'draft' and decide.REF_RE.fullmatch(str(value))):
         return decision(flow, sid, waiting, rec, key, value, kind)
     if what == 'review' and value != RULE:
         return review(flow, sid, waiting, rec, key, value, kind)
@@ -273,6 +272,9 @@ def handle(flow, sid, waiting, rec, kind=DESIGN):
         return take_answer(flow, sid, waiting, rec, key, fallback_answer(waiting), DEFAULT)
     if draft_changes(flow, sid, waiting, rec, kind):
         return {'did': 'change', 'key': key}
+    if subject_of(sid, waiting).get('review') and not questions.prompt_question(
+            flows.flow_questions(flow), sid, waiting):
+        return decision(flow, sid, waiting, rec, key, None, kind)
     return ask_draft(flow, sid, waiting, rec, key, kind)
 
 
@@ -387,7 +389,12 @@ def ask_run(flow, sid, waiting, rec):
 
 
 def subject_of(sid, waiting):
-    return {'session': str(sid), 'prompt': str(waiting.get('id'))}
+    subject = {'session': str(sid), 'prompt': str(waiting.get('id'))}
+    if waiting.get('kind') == 'draft' and waiting.get('edited_file'):
+        state = common.read_json(session_folder(sid) / 'state.json', {}) or {}
+        if (state.get('repo_draft') or {}).get('path') == waiting['edited_file']:
+            subject['review'] = 'draft'
+    return subject
 
 
 def number(did):
@@ -433,6 +440,13 @@ def event_text(sid, waiting, kind=DESIGN, left=()):
     default = (waiting.get('review') or {}).get('default')
     if default:
         lines.append(f"The default answer: {default.get('answer')} ({default.get('reason')})")
+    if waiting.get('kind') == 'draft':
+        meta = common.read_json(session_folder(sid) / 'session.json', {}) or {}
+        lines.append(f"Task: {meta.get('target') or ''}")
+        for label, key in (('Review file', 'edited_file'), ('Runner copy', 'draft_file'),
+                           ('Format problems', 'problems_file')):
+            if waiting.get(key):
+                lines.append(f'{label}: {json.dumps(waiting[key], ensure_ascii=False)}')
     if left:
         lines += [changes.block(left), CHANGES_NOTE]
     return '\n'.join(lines)
@@ -467,7 +481,11 @@ def follow(flow, sid, waiting, rec, key, ref, kind=DESIGN):
         log_trivial(flow, view)
         return {'did': 'answered', 'key': key, 'ref': ref}
     if outcome == 'asked':
+        if waiting.get('kind') == 'draft':
+            remember(flow, rec, key, view['qid'])
         return {'did': 'asked', 'key': key, 'ref': ref, 'qid': view.get('qid')}
+    if waiting.get('kind') == 'draft':
+        return ask_draft(flow, sid, waiting, rec, key, kind)
     return gave_up(flow, sid, waiting, rec, key, view, kind)
 
 
@@ -570,6 +588,8 @@ def catch_up(flow, rec, sid=None, waiting=None, kind=DESIGN):
         if view.get('outcome') == 'answered' and not logged(flow, decision=ref, trivial=True):
             log_trivial(flow, view)
             done.append({'did': 'answered', 'key': key, 'ref': ref})
+        elif view.get('outcome') == 'asked' and decidejob.draft_review(view['event'], view['subject']):
+            remember(flow, rec, key, view['qid'])
         elif view.get('outcome') == 'gave-up':
             q = find_question(flow, view.get('driver_question'))
             if q is not None and flows.unanswered(q):

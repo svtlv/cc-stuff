@@ -463,7 +463,8 @@ def cmd_shim(args):
         common.write_text_atomic(sdir / 'fzf-question.txt', prompt)
         sys.exit(1)  # "no match": the CLI then reads a typed answer from stdin
     if args.name == 'autopilot-editor':
-        edited = sdir / 'draft-edited.md'
+        state = read_json(sdir / 'state.json', {}) or {}
+        edited = Path(state.get('draft_edit_file') or sdir / 'draft-edited.md')
         if not edited.exists() or not args.rest:
             sys.exit(1)
         shutil.copyfile(edited, args.rest[-1])

@@ -77,7 +77,7 @@ These fast checks take a few seconds:
 
 | Check | Required |
 |---|---|
-| The classifier key, the repository configs, the notification settings | yes |
+| The classifier key, the place of the classifier settings, the repository configs, the notification settings | yes |
 | The config changes of a new tool version (`config:<id>`) | a removed or invalid setting |
 | Each needed tool and repository tool starts, on the `PATH` of a run | yes |
 | The agent logins | one usable agent |
@@ -212,12 +212,10 @@ check.
 
 ## Running Setup From Another Skill
 
-Read `../autopilot-setup/SKILL.md` (relative to the `autopilot` skill
-directory) in full and follow it, or load it by name where the host can
-(see "Naming the Commands" in `hosts.md`). Keep the original request with
-its arguments, also the runner flags. Give setup the tool list, so it does
-not read the repository again. Pass the argument when only one part is
-open:
+Load [Autopilot Setup](../../autopilot-setup/SKILL.md) by name or follow its
+instructions directly. Keep the original request, arguments and runner
+flags. Pass the tool list to setup. If only one part is open, pass the
+applicable argument.
 
 | Open | Setup argument |
 |---|---|

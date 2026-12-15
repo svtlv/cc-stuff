@@ -4,7 +4,7 @@ description: This skill should be used when the user runs "/autopilot-setup" or 
 argument-hint: "[tools | key | repo | reconfigure] (default: check the setup, then ask)"
 allowed-tools: Bash, Read, Write, Edit, Glob, Grep, AskUserQuestion
 metadata:
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Autopilot Setup
@@ -103,6 +103,8 @@ Python cannot start the driver, follow "When the Driver Cannot Start" in
   `.ralphex/config`, offer the stages.
 - "Fix them" does the stage of each problem. A required item has no skip;
   an optional one has. "Fix them" and "update something" end with Stage 7.
+- For `router_place:<key>` items, follow "The Place of Each Setting" in
+  `references/classifier-key.md`.
 - For `config:<id>` items, follow `references/config-updates.md`: with
   "Fix them", and before the question of the `ready` case.
 - An argument is a pick. After the check, do only its part, then Stage 7:

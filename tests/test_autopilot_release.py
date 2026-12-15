@@ -83,7 +83,8 @@ class Release(unittest.TestCase):
             self.assertIn(keyword, manifest('claude')['keywords'])
 
 
-NEW_HEADING = f"## What Is New in {manifest('claude')['version']}"
+PATCH_HEADING = f"## What Is New in {manifest('claude')['version']}"
+NEW_HEADING = '## What Is New in 2.2.0'  # the last release with its own epic
 BACKLOG_ADOPT = '20261212-autopilot-adopt-a-flow-from-2-1-0.md'
 # the five backlog items of the epic: Story 8 deletes the last one (full names, never a part)
 EPIC_BACKLOG_ITEMS = (
@@ -95,10 +96,10 @@ EPIC_BACKLOG_ITEMS = (
 )
 
 
-def whats_new():
-    """The "What Is New in <version>" part of the plugin README (the manifest version)."""
+def whats_new(heading=NEW_HEADING):
+    """The part of the plugin README under heading (by default the 2.2.0 part)."""
     text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
-    start = text.index(NEW_HEADING)
+    start = text.index(heading)
     end = text.find('\n## ', start + 1)
     return text[start:end if end != -1 else len(text)]
 
@@ -147,22 +148,31 @@ def readme_parts():
 
 
 class WhatIsNew(unittest.TestCase):
+    def test_the_manifest_version_has_one_part_above_the_older_ones(self):
+        text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
+        self.assertEqual(text.count(PATCH_HEADING + '\n'), 1)
+        self.assertLess(text.index('\n## Skills\n'), text.index(PATCH_HEADING))
+        self.assertLess(text.index(PATCH_HEADING), text.index(NEW_HEADING))
+        for word in ('`url`', '.agrouter/config', 'AP setup-check', 'router_place'):
+            with self.subTest(word=word):
+                self.assertIn(word, whats_new(PATCH_HEADING))
+
     def test_part_comes_after_skills_and_names_commands(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
-        self.assertEqual(text.count(NEW_HEADING), 1, 'one part for the manifest version')
+        self.assertEqual(text.count(NEW_HEADING), 1)
         self.assertLess(text.index('\n## Skills\n'), text.index(NEW_HEADING))
         self.assertTrue(re.findall(r'`AP ([^`]+)`', whats_new()))
 
     def test_every_named_command_exists_in_the_driver(self):
         parser = cli.build_parser()
-        for span in re.findall(r'`AP ([^`]+)`', whats_new()):
+        for span in re.findall(r'`AP ([^`]+)`', whats_new(PATCH_HEADING) + whats_new()):
             with self.subTest(command=span):
                 self.assertTrue(command_known(parser, span.split()), span)
 
     def test_every_relative_link_resolves(self):
         text = (PLUGIN / 'README.md').read_text(encoding='utf-8')
         anchors = readme_anchors(text)
-        for target in re.findall(r'\]\(([^)\s]+)\)', whats_new()):
+        for target in re.findall(r'\]\(([^)\s]+)\)', whats_new(PATCH_HEADING) + whats_new()):
             with self.subTest(link=target):
                 if target.startswith('#'):
                     self.assertIn(target[1:], anchors)

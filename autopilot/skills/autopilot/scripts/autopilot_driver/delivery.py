@@ -100,7 +100,7 @@ def bind(q, w):
     text = edited_draft(q)
     if text is None and (q.get('kept_answer') or {}).get('action') == 'edited':
         return False
-    if text is not None and w.get('edited_file'):
+    if text is not None and w.get('edited_file') and w['edited_file'] != q.get('edited_file'):
         common.write_text_atomic(Path(w['edited_file']), text)
     q.update(prompt_id=w['id'], draft_file=w.get('draft_file'), edited_file=w.get('edited_file'))
     for field in ('rebound_from_prompt', 'rebound_prompt'):

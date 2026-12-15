@@ -1,9 +1,8 @@
 """The texts of a SIMPLE flow for the user (Story 15), with no model: the plan explanation, the
 decide question and the pull request body.
 
-Open question 30 (who writes the explanation of the plan): the driver writes it, with the compact
-built-in report of "Finding explain-summarize" in `hosts.md`, as `epicexplain` does for an epic.
-The user can ask the chat for `explain-summarize` after. The files are in the flow folder:
+The driver writes the compact report from `hosts.md` without starting a model.
+The files are in the flow folder:
 
     plan-explain-<n>.md   the explanation of round n: one more for each `Revise the plan`
     pr-body.md            the text of the pull request
@@ -299,7 +298,7 @@ def render(flow, info, path, rel, text, place):
         out += ['', f"Files that move to the new worktree: {listed(moves, MOVES_SHOWN)}."]
     out += ['', publish_text(info, base), '', '### Decisions Made Without the User', '']
     out += rows or ['No decision was made without the user.']
-    out += ['', f'The plan file: `{rel}`.', '']
+    out += ['', f'[Read the full plan](<{path.as_posix()}>).', '']
     return '\n'.join(out)
 
 
