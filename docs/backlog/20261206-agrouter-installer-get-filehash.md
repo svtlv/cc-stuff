@@ -22,4 +22,5 @@ Autopilot now runs its own PowerShell commands with `pwsh`, or with `powershell.
 
 ## Related work
 
+- [`scripts/install-windows.ps1`](https://github.com/svtlv/autopilot/blob/master/scripts/install-windows.ps1) in `svtlv/autopilot` had the same fault. It now uses the .NET classes `SHA256` and `ZipFile`, with no cmdlet of a module. `Expand-Archive` in the agrouter script can fail for the same reason.
 - Epic `docs/designs/completed/20261206-autopilot-limit-recovery.md`, Story 17 (clean Windows process launches): the Windows install rows in `install.md` use `pwsh` first.

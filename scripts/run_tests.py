@@ -32,41 +32,13 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 MAX_JOBS = 4
 LIMIT_S = 20 * 60  # a file that hangs fails with its log, before the CI job ends with no log
-# The test files (stems) that start real processes (a supervisor, a runner or a fake CLI) and wait
-# for them, kill or restart them, run end to end, or make many real Git repositories. They are slow
-# on a weak machine: the plain run skips them and CI runs them (--all). Add a new such file here.
-INTEGRATION = (
-    'test_autopilot',  # the fake runner under a real supervisor, real driver processes
-    'test_autopilot_account',  # real driver processes with the fake runner
-    'test_autopilot_backlog',  # real driver processes, a bare remote and real publish commits
-    # real Git repositories and a bare remote, real supervisors, decision sessions and commands
-    'test_autopilot_conductor_end_git',
-    'test_autopilot_conductor_kill',  # kills real conductors, then the watchdog pass restarts them
-    'test_autopilot_conductor_simple_kill',  # starts real conductors and kills them
-    'test_autopilot_decision_kill',  # starts real supervisors and kills them
-    'test_autopilot_designmove',  # a real Git repository for each test
-    'test_autopilot_e2e',  # an epic end to end: fake runner, bare remote, fake gh
-    # an epic from a task to its pull request: a real conductor, fake runner, bare remote, fake gh
-    'test_autopilot_epic_scenario',
-    'test_autopilot_flowcmd',  # the fake runner and live sessions: flow stop, the inline loop
-    'test_autopilot_flowwatch',  # a lease that threads renew and processes that wait for it
-    'test_autopilot_kill',  # kills supervisors and runners at work, then recovers them
-    'test_autopilot_launch',  # starts real supervisors and waits for them
-    'test_autopilot_mirror',  # a real supervisor and a fake runner while the state folder goes
-    'test_autopilot_recover',  # real operations that are killed, then recovered
-    'test_autopilot_resume',  # restarts real sessions with a fake runner
-    'test_autopilot_resume_kill',  # kills a supervisor, then resumes its session
-    # end to end with real Git, a fake runner and a fake gh, like test_autopilot_e2e
-    'test_autopilot_simple_scenario',
-    'test_autopilot_steps',  # many real Git repositories, worktrees and merges
-    'test_autopilot_wake',  # real driver processes that are killed at a wake
-    'test_autopilot_wake_e2e',  # the orchestrator and workers end to end, with kills
-    'test_autopilot_watchdog_kill',  # a killed supervisor, then a real watchdog check
-    'test_autopilot_wrapper',  # runs the generated wrappers with a fake agrouter CLI
-)
+# The test files (stems) that start real processes and wait for them, kill or restart them, run end
+# to end, or make many real Git repositories. They are slow on a weak machine: the plain run skips
+# them and CI runs them (--all). Add a new such file here, with its reason in a comment.
+INTEGRATION = ()
 # The files (stems) whose tests take much longer than those of all other files: the number of
 # processes that share the tests of each one.
-SPLIT = {'test_autopilot_kill': 4}
+SPLIT = {}
 # the test classes (module.Class) that run after all other tests, one at a time
 ALONE = (
     # a child process must print its line within 3 s: on a busy machine Python can start later

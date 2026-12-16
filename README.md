@@ -6,7 +6,7 @@ A public collection of plugins for developer workflows. See each plugin for its 
 
 | Plugin | Description | Version |
 |--------|-------------|---------|
-| [autopilot](./autopilot/) | Take a task from description to a pull request with a background driver that runs each step with no subagent: triage one story or an epic, plan with you, run supervised implementations with automatic restarts and live status, run the stories of an epic in parallel worktrees and record backlog items; includes guided setup of the plan runner and model router | 2.2.1 |
+| [autopilot](https://github.com/svtlv/autopilot) | Take a task from description to a pull request with a background driver: triage, plan or epic design, parallel stories, supervised runs with automatic restarts and backlog items. It lives in its own repository and needs the `autopilot` CLI | [see its repository](https://github.com/svtlv/autopilot#plugin) |
 | [code-explainer](./code-explainer/) | Explain code and plans with diagrams and tables, summarize files, folders, designs, text and chats in short linked bullets, or combine both in one report | 0.4.0 |
 | [partner-agents](./partner-agents/) | Run AI agents as equal partners in their own terminal tabs (Orca-aware), debating every decision with you, with an exclusive write baton | 1.5.0 |
 | [pr-review-toolkit](./pr-review-toolkit/) | Address supplied review feedback or fetch GitHub PR and Orca editor comments in Claude Code and Codex | 0.8.0 |
@@ -17,7 +17,7 @@ A public collection of plugins for developer workflows. See each plugin for its 
 
 ```bash
 claude plugin marketplace add svtlv/cc-stuff
-claude plugin install autopilot@svtlv-cc-stuff
+claude plugin install autopilot@svtlv-cc-stuff   # install the autopilot CLI first, see below
 claude plugin install code-explainer@svtlv-cc-stuff
 claude plugin install partner-agents@svtlv-cc-stuff
 claude plugin install pr-review-toolkit@svtlv-cc-stuff
@@ -29,7 +29,7 @@ Invoke skills with `/autopilot:autopilot`, `/autopilot:autopilot-design`, `/auto
 
 ```bash
 codex plugin marketplace add svtlv/cc-stuff
-codex plugin add autopilot@svtlv-cc-stuff
+codex plugin add autopilot@svtlv-cc-stuff   # install the autopilot CLI first, see below
 codex plugin add code-explainer@svtlv-cc-stuff
 codex plugin add partner-agents@svtlv-cc-stuff
 codex plugin add pr-review-toolkit@svtlv-cc-stuff
@@ -42,34 +42,32 @@ Invoke skills with `$autopilot`, `$autopilot-design`, `$autopilot-plan`, `$autop
 ```bash
 git clone https://github.com/svtlv/cc-stuff.git
 cd cc-stuff
-claude --plugin-dir ./autopilot --plugin-dir ./code-explainer --plugin-dir ./partner-agents --plugin-dir ./pr-review-toolkit
+claude --plugin-dir ./code-explainer --plugin-dir ./partner-agents --plugin-dir ./pr-review-toolkit
 ```
 
 For Codex, register the checkout with `codex plugin marketplace add .`, then install the plugins with the same `codex plugin add` commands above. Restart the host session after changing installed plugin files.
 
-Both hosts use the same skills and scripts. Claude reads `.claude-plugin/marketplace.json`; Codex reads `.agents/plugins/marketplace.json`. Each plugin includes a manifest for each host.
+Both hosts use the same skills and scripts. Claude reads `.claude-plugin/marketplace.json`; Codex reads `.agents/plugins/marketplace.json`. Each plugin includes a manifest for each host. The `autopilot` entry points to its own repository, so `--plugin-dir` for it needs a checkout of [svtlv/autopilot](https://github.com/svtlv/autopilot).
 
 ## Plugin Overview
 
-### [autopilot](./autopilot/)
+### [autopilot](https://github.com/svtlv/autopilot)
 
-Takes a task from description to a pull request with the [ralphex](https://github.com/svtlv/ralphex) plan runner and the [agrouter](https://github.com/svtlv/agrouter) model router, with you in the loop. The chat starts a flow and watches it: the conductor of the driver runs each step in the background with no subagent. The chat relays the critical questions to you one at a time through a question queue, records your change requests and writes the final report:
+Takes a task from description to a pull request: triage, plan or epic design, parallel stories, supervised runs and a final report. The code, the docs and the backlog of autopilot are in [svtlv/autopilot](https://github.com/svtlv/autopilot). Both marketplaces here point to the folder `plugin/` of that repository, so `svtlv-cc-stuff` always offers its current version.
 
-- `autopilot` runs the whole flow. A triage question picks the path. SIMPLE: the conductor plans, explains the plan (through code-explainer's `explain-summarize` when installed), asks whether to implement (`[timeouts] decide = 0` skips the explanation and the question), runs and opens the pull request. COMPLEX: the design step of the runner writes an epic in `docs/designs/`; after your approval its stories run in parallel worktrees (at most 3 at a time, each after the stories it depends on), each with its own plan, run and pull request into the integration branch `epic/<slug>`, and one final pull request goes into the base branch
-- `autopilot-design` writes an epic the way the runner's plan mode writes a plan: clarifying questions, a draft you accept or revise, then a high-level design with one story per future plan; it also converts an svtlv design into an epic
-- `autopilot-plan` only plans: it relays every clarifying question and plan draft (accept, revise, edit, reject) and stops with a plan file
-- `autopilot-run` only executes an existing plan: it reports the phase, the current task and what the run is doing now, quotes every error, and restarts failed attempts automatically
-- `autopilot-setup` checks the setup first. It installs or upgrades the tools after a yes and writes the repository configs, with routed, pinned or fixed models or with "No router". You put the classifier key (TypeSafe or OpenAI) into your global user config. It offers ralphex notifications and the docs folders (`docs/designs`, `docs/plans`, `docs/backlog`), and ends with a check by use. New work waits for each required item. After a new tool version, it asks about each changed setting one time
-- At a usage limit, a flow wakes its chat at the reset where the terminal permits it. An expired login pauses the run until you log in again
-- Real problems that the current work does not fix become backlog items in `docs/backlog/`, one file per item, listed in the report
+The plugin calls the installed `autopilot` command. Install in this order:
+
+1. Install the CLI ([commands for macOS, Linux and Windows](https://github.com/svtlv/autopilot#install-the-cli)). Check it with `autopilot --version`.
+2. Install the plugin with the commands [above](#installing-a-plugin).
+3. Set up each repository with `autopilot setup` or with the `autopilot-setup` skill.
+
+To upgrade from plugin 2.2.1 or older, which had the driver inside, follow [the upgrade guide](https://github.com/svtlv/autopilot/blob/master/docs/upgrade-from-2.2.1.md). Your flows continue after the upgrade.
 
 **Claude Code:** `/autopilot:autopilot [task | plan file]`, `/autopilot:autopilot-design [task]`, `/autopilot:autopilot-plan [task]`, `/autopilot:autopilot-run <plan file>`, `/autopilot:autopilot-setup`
 
 **Codex:** `$autopilot`, `$autopilot-design`, `$autopilot-plan`, `$autopilot-run`, `$autopilot-setup`
 
-**Other hosts:** any agent that loads `SKILL.md` skills and runs shell commands; copy the five skill directories side by side (see the [plugin README](./autopilot/README.md#install))
-
-**Requires:** Python 3.9+, git, `ralphex.windows` (or `ralphex`; an epic needs v1.7.0-windows.7 or newer), and for routing `agrouter` with a classifier key; `autopilot-setup` installs the last two
+**Requires:** the `autopilot` CLI 1.x, Python 3.9+, git and the tools in [its README](https://github.com/svtlv/autopilot#dependencies)
 
 ---
 

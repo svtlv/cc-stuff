@@ -23,4 +23,4 @@ The same gap exists for the routing docs. `routing.checked_doc` resolves each re
 
 ## Related work
 
-- `autopilot/skills/autopilot/scripts/autopilot_driver/routing.py`: `repo_classifier_keys`.
+- [`cli/autopilot_driver/routing.py`](https://github.com/svtlv/autopilot/blob/master/cli/autopilot_driver/routing.py) in `svtlv/autopilot`: `repo_classifier_keys`.

@@ -7,8 +7,9 @@
     {
       "name": "autopilot",
       "source": {
-        "source": "local",
-        "path": "./autopilot"
+        "source": "git-subdir",
+        "url": "https://github.com/svtlv/autopilot.git",
+        "path": "plugin"
       },
       "policy": {
         "installation": "AVAILABLE",
