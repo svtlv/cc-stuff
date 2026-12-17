@@ -23,4 +23,4 @@ The way to run a partner without a tab is still open. Options to compare: a head
 
 ## Related work
 
-- Feature step 3 of 3, but build it before [Partner as flow expert](20261201-autopilot-partner-flow-expert.md), which needs it.
+- Feature step 3 of 3, but build it before [Partner as flow expert](https://github.com/svtlv/autopilot/blob/master/docs/backlog/20261201-autopilot-partner-flow-expert.md) in `svtlv/autopilot`, which needs it.

@@ -6,7 +6,11 @@
   "plugins": [
     {
       "name": "autopilot",
-      "source": "./autopilot",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/svtlv/autopilot.git",
+        "path": "plugin"
+      },
       "description": "Drive a task to a pull request with a background driver: triage, plan or epic design, parallel stories, supervised runs with auto-restarts, backlog items; guided runner and router setup"
     },
     {

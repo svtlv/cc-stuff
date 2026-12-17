@@ -22,7 +22,7 @@ from partner_agents.briefing import build_seed
 from partner_agents.commands import hooks, messaging, session
 from partner_agents.providers.launch import _probed_tui, build_tui
 from partner_agents.transcript import append_msg
-from validate_plugins import validate
+from validate_plugins import remote_source, validate
 
 
 class HostCompatibility(unittest.TestCase):
@@ -52,7 +52,24 @@ class HostCompatibility(unittest.TestCase):
         return roster
 
     def test_manifest_and_registry_consistency(self):
-        self.assertEqual(validate(ROOT), (4, 12))
+        self.assertEqual(validate(ROOT), (4, 1, 7))
+
+    def test_autopilot_comes_from_its_own_repository(self):
+        source = {'source': 'git-subdir', 'url': 'https://github.com/svtlv/autopilot.git',
+                  'path': 'plugin'}
+        for name in ('.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json'):
+            with self.subTest(name=name):
+                plugins = json.loads((ROOT / name).read_text(encoding='utf-8'))['plugins']
+                self.assertEqual([p['source'] for p in plugins if p['name'] == 'autopilot'],
+                                 [source])
+
+    def test_a_bad_source_in_another_repository_is_refused(self):
+        good = {'source': 'git-subdir', 'url': 'https://github.com/o/r.git', 'path': 'plugin'}
+        self.assertEqual(remote_source(good), ('https://github.com/o/r.git', 'plugin'))
+        for change in ({'ref': 'v1'}, {'url': 'http://github.com/o/r.git'}, {'path': '../plugin'},
+                       {'path': '/plugin'}, {'path': ''}):
+            with self.subTest(change=change), self.assertRaises(AssertionError):
+                remote_source({**good, **change})
 
     def test_binding_and_unrelated_hook_isolation(self):
         for host in ('claude', 'codex'):
